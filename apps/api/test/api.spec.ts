@@ -333,6 +333,89 @@ describe("opening stock", () => {
   });
 });
 
+describe("stock count", () => {
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const count = (productId: string, counted: number, occurredAt = ago(0)) =>
+    ({ id: uuidv7(), type: "STOCK_COUNT", occurredAt, reason: "Rusak", lines: [{ productId, counted }] });
+  const sale = (productId: string, qty: number, occurredAt: string) =>
+    ({ id: uuidv7(), type: "SALE", occurredAt, lines: [{ productId, qty, unitPrice: 1_000 }] });
+  const fill = (productId: string, qty: number) =>
+    ({ id: uuidv7(), type: "OPENING_STOCK", occurredAt: ago(60), lines: [{ productId, qty }] });
+  const stockOf = async (f: Fixture, id: string) =>
+    (await get(f.tokens.KASIR, "/sync/pull?since=0&limit=1").expect(200)).body.products.find((p: { id: string }) => p.id === id).stock;
+  let S: Fixture;
+  beforeAll(async () => { S = await createCoop(app, db, "s"); });
+
+  it("sets the shelf to what was counted, says why, moves no cash, and can be sent twice or reversed", async () => {
+    const rice = S.productIds[0]!;
+    const tx = count(rice, 7);
+    const res = await push(S.tokens.BENDAHARA, [fill(rice, 10), tx, tx]).expect(200);
+    expect(res.body.results.map((r: { status: string }) => r.status)).toEqual(["created", "created", "duplicate"]);
+    expect(await stockOf(S, rice)).toBe(7);
+    expect(Number(await cashBalance(S.coopId))).toBe(0);
+
+    const pull = await get(S.tokens.BENDAHARA, "/sync/pull?since=0&limit=10").expect(200);
+    const row = pull.body.transactions.find((t: { id: string }) => t.id === tx.id);
+    expect(row).toMatchObject({ type: "STOCK_COUNT", total: 0, reason: "Rusak", stockLines: [{ productId: rice, qty: -3, counted: 7 }] });
+    expect(row).not.toHaveProperty("count");
+    const dash = await get(S.tokens.BENDAHARA, "/reports/dashboard").expect(200);
+    expect(dash.body).toMatchObject({ activeDays: 0, topProducts: [] });
+
+    await push(S.tokens.BENDAHARA, [{ id: uuidv7(), type: "REVERSAL", occurredAt: ago(0), reversesId: tx.id, reason: "salah hitung" }]).expect(200);
+    expect(await stockOf(S, rice)).toBe(10);
+  });
+
+  it("compares with the book at the time of the count, even when later sales arrive first", async () => {
+    const sugar = S.productIds[1]!;
+    await push(S.tokens.BENDAHARA, [fill(sugar, 10)]).expect(200);
+    // Another phone sold 3 before the count and 2 after it, and both synced before the count did.
+    await push(S.tokens.KASIR, [sale(sugar, 3, ago(30)), sale(sugar, 2, ago(10))], "hp-kasir").expect(200);
+    await push(S.tokens.BENDAHARA, [count(sugar, 6, ago(20))]).expect(200);
+    // The book said 7 at the count, 6 were there: one is missing. Then 2 were sold.
+    expect(await stockOf(S, sugar)).toBe(4);
+  });
+
+  it("ignores an older count that arrives after a newer one, and does not undo a superseded one", async () => {
+    const U = await createCoop(app, db, "u");
+    const rice = U.productIds[0]!;
+    const older = count(rice, 9, ago(20));
+    const newer = count(rice, 8, ago(10));
+    const undo = (id: string) => ({ id: uuidv7(), type: "REVERSAL", occurredAt: ago(0), reversesId: id, reason: "salah hitung" });
+    const first = count(rice, 9, ago(30));
+    const res = await push(U.tokens.BENDAHARA, [fill(rice, 10), first, newer, older, undo(first.id)]).expect(200);
+    expect(res.body.results.map((r: { status: string }) => r.status)).toEqual(["created", "created", "created", "rejected", "rejected"]);
+    expect(await stockOf(U, rice)).toBe(8);
+  });
+
+  it("asks for a new count when an earlier sale syncs after the shelf was counted", async () => {
+    const V = await createCoop(app, db, "v");
+    const rice = V.productIds[0]!;
+    const stale = async () => (await get(V.tokens.BENDAHARA, "/reports/dashboard").expect(200)).body.anomalies.staleCounts;
+    await push(V.tokens.BENDAHARA, [fill(rice, 10), count(rice, 7, ago(20))]).expect(200);
+    await push(V.tokens.KASIR, [sale(rice, 1, ago(10))], "hp-kasir").expect(200);
+    expect(await stale()).toEqual([]);
+    await push(V.tokens.KASIR, [sale(rice, 3, ago(30))], "hp-kasir").expect(200);
+    expect(await stale()).toMatchObject([{ id: rice, qty: -3 }]);
+    await push(V.tokens.BENDAHARA, [count(rice, 6)]).expect(200);
+    expect(await stale()).toEqual([]);
+    expect(await stockOf(V, rice)).toBe(6);
+  });
+
+  it("two identical counts sent together correct the shelf once", async () => {
+    const T = await createCoop(app, db, "t");
+    const rice = T.productIds[0]!;
+    await push(T.tokens.BENDAHARA, [fill(rice, 10)]).expect(200);
+    await Promise.all([0, 1].map((i) => push(T.tokens.BENDAHARA, [count(rice, 8)], `hp-${i}`).expect(200)));
+    expect(await stockOf(T, rice)).toBe(8);
+  });
+
+  it("is refused for a cashier and for another cooperative's product", async () => {
+    const cashier = await push(S.tokens.KASIR, [count(S.productIds[0]!, 1)]).expect(200);
+    const foreign = await push(S.tokens.BENDAHARA, [count(A.productIds[0]!, 1)]).expect(200);
+    for (const res of [cashier, foreign]) expect(res.body.results[0]).toMatchObject({ status: "rejected", permanent: true });
+  });
+});
+
 describe("opening balances", () => {
   const now = () => new Date().toISOString();
   const cash = (amount: number) => ({ id: uuidv7(), type: "OPENING_CASH", occurredAt: now(), amount });

@@ -61,6 +61,24 @@ describe("journal", () => {
     expect(canCreateTransaction("KETUA", "OPENING_STOCK")).toBe(false);
   });
 
+  it("turns a stock count into the difference with the book, without touching any account", () => {
+    const count: BaseTransactionInput = {
+      id: uuidv7(), type: "STOCK_COUNT", occurredAt: now, reason: "Rusak", lines: [{ productId: P1, counted: 7 }, { productId: P2, counted: 4 }],
+    };
+    expect(buildJournal(count)).toEqual([]);
+    expect(transactionTotal(count)).toBe(0);
+    expect(buildStockMovements(count, new Map([[P1, 10], [P2, 4]])))
+      .toEqual([{ productId: P1, qtyDelta: -3 }, { productId: P2, qtyDelta: 0 }]);
+    expect(() => buildStockMovements(count)).toThrow();
+    const lines = (l: unknown) => TransactionInput.safeParse({ ...count, lines: l }).success;
+    expect(lines([{ productId: P1, counted: 0 }])).toBe(true);
+    expect(lines([{ productId: P1, counted: -1 }])).toBe(false);
+    expect(lines([{ productId: P1, counted: 1 }, { productId: P1, counted: 2 }])).toBe(false);
+    expect(TransactionInput.safeParse({ ...count, reason: " " }).success).toBe(false);
+    expect(canCreateTransaction("BENDAHARA", "STOCK_COUNT")).toBe(true);
+    expect(canCreateTransaction("KASIR", "STOCK_COUNT")).toBe(false);
+  });
+
   it("opens savings against opening equity, never against cash", () => {
     const lines = buildJournal({
       id: uuidv7(), type: "OPENING_SAVING", occurredAt: now, memberId: M1, amounts: { POKOK: 100_000, WAJIB: 60_000, SUKARELA: 0 },

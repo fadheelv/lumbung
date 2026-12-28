@@ -17,8 +17,14 @@ the same request more than once. Phone clocks are often wrong.
 4. **Conflicts.** Ledger entries never conflict: they only append. Two phones overselling the same product offline are both
    accepted; the dashboard flags negative stock for the treasurer. Master data (products) is online-only and last write wins,
    with before/after in the audit log.
+5. **Stock counts.** A phone's idea of the stock may be missing another phone's sales, so it sends the quantity on the shelf and
+   the server computes the difference against the book as of the time of the count. An older count that arrives after a newer one
+   is refused. A sale from before the count that syncs after it would be subtracted twice; it is still accepted, and the dashboard
+   asks for a new count.
 
 ## Consequences
 - Writes within one cooperative are serialised. At village scale (tens of transactions per hour) this is not a bottleneck;
   revisit if a single tenant ever needs hundreds of writes per second.
 - Offline stock is advisory, not enforced. This is intentional: refusing a sale that already happened loses data.
+- Stock counts are the one place where the phone's clock affects a figure. A badly wrong clock can skew a count; counting again
+  corrects it.

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { Minus, Plus, Search, X } from "lucide-react";
-import { buildStockMovements, type ProductDto } from "@lumbung/shared";
+import type { ProductDto } from "@lumbung/shared";
 import { db } from "../lib/db";
+import { useLocalStock } from "../lib/use-local-stock";
 import { engine } from "../lib/api";
 import { parseRupiah, rp } from "../lib/format";
 import { Button, Empty, Kbd, Money, TotalLine } from "../components/ui";
@@ -18,24 +19,6 @@ function cashSuggestions(total: number): number[] {
     if (v > total) out.add(v);
   }
   return [...out].sort((a, b) => a - b).slice(0, 3);
-}
-
-/**
- * Stock as the cashier should see it: the server's figure from the last sync, adjusted for what this phone
- * has recorded since but not sent yet. Informational only (ADR-001): selling past zero is allowed and flagged later.
- */
-function useLocalStock(products: ProductDto[] | undefined) {
-  const outbox = useLiveQuery(() => db.outbox.toArray(), []);
-  return useMemo(() => {
-    const m = new Map<string, number>();
-    for (const p of products ?? []) if (typeof p.stock === "number") m.set(p.id, p.stock);
-    for (const o of outbox ?? []) {
-      const t = o.payload;
-      if (t.type === "REVERSAL") continue;
-      for (const s of buildStockMovements(t)) if (m.has(s.productId)) m.set(s.productId, m.get(s.productId)! + s.qtyDelta);
-    }
-    return m;
-  }, [products, outbox]);
 }
 
 function useTodaySales() {

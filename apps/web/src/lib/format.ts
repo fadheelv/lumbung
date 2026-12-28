@@ -2,6 +2,9 @@ import { formatRupiah, type TransactionType } from "@lumbung/shared";
 
 export const rp = formatRupiah;
 
+/** A change in stock, with a real minus sign: "+3", "−3", "0". */
+export const signed = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : "0");
+
 export const TYPE_LABEL: Record<TransactionType, string> = {
   SALE: "Penjualan",
   PURCHASE: "Pembelian",
@@ -12,6 +15,7 @@ export const TYPE_LABEL: Record<TransactionType, string> = {
   OPENING_STOCK: "Stok awal",
   OPENING_CASH: "Saldo awal kas",
   OPENING_SAVING: "Simpanan awal",
+  STOCK_COUNT: "Stok opname",
 };
 
 const dt = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Jakarta" });

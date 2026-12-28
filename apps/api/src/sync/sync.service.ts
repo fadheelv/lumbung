@@ -9,11 +9,12 @@ import {
   TransactionInput,
   transactionTotal,
   type JournalLine,
+  type StockCountInput,
   type StockMovement,
   type SyncPullResponse,
   type SyncPushResult,
 } from "@lumbung/shared";
-import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, lte, sql } from "drizzle-orm";
 import { stableHash } from "../common/stable-hash";
 import type { AuthUser } from "../common/auth-user";
 import { DB, isUniqueViolation, type Db, type DbTx } from "../db/db";
@@ -150,6 +151,7 @@ export class SyncService {
       return { id: input.id, status: "duplicate", serverSeq: existing.serverSeq };
     }
 
+    const when = effectiveOccurredAt(new Date(input.occurredAt), new Date());
     let journal: JournalLine[];
     let stock: StockMovement[];
     let total: number;
@@ -171,6 +173,9 @@ export class SyncService {
 
       const originalJournal = await tx.select().from(journalLines).where(eq(journalLines.transactionId, original.id));
       const originalStock = await tx.select().from(stockMovements).where(eq(stockMovements.transactionId, original.id));
+      if (original.type === "STOCK_COUNT") {
+        await this.assertNoLaterCount(tx, coop, originalStock.map((m) => m.productId), original.occurredAt);
+      }
       journal = reverseJournal(
         originalJournal.map((l) => ({ account: l.account, debit: l.debit, credit: l.credit, ...(l.memberId ? { memberId: l.memberId } : {}) })),
       );
@@ -185,7 +190,7 @@ export class SyncService {
         await this.assertMemberInCoop(tx, coop, input.memberId);
         memberId = input.memberId;
       }
-      if (input.type === "SALE" || input.type === "PURCHASE" || input.type === "OPENING_STOCK") {
+      if (input.type === "SALE" || input.type === "PURCHASE" || input.type === "OPENING_STOCK" || input.type === "STOCK_COUNT") {
         await this.assertProductsInCoop(tx, coop, input.lines.map((l) => l.productId));
       }
       if (input.type === "OPENING_STOCK") {
@@ -195,11 +200,14 @@ export class SyncService {
         if (total === 0) throw new DomainError("Saldo awal tidak boleh nol");
         await this.assertNoOpeningBalance(tx, coop, input.type, memberId);
       }
+      if (input.type === "STOCK_COUNT") {
+        await this.assertNoLaterCount(tx, coop, input.lines.map((l) => l.productId), when.at);
+      }
       journal = buildJournal(input);
-      stock = buildStockMovements(input);
+      stock = input.type === "STOCK_COUNT"
+        ? buildStockMovements(input, await this.stockAt(tx, coop, input.lines.map((l) => l.productId), when.at))
+        : buildStockMovements(input);
     }
-
-    const when = effectiveOccurredAt(new Date(input.occurredAt), new Date());
 
     const [row] = await tx
       .insert(transactions)
@@ -212,7 +220,7 @@ export class SyncService {
         deviceId,
         total,
         memberId,
-        note: input.type === "REVERSAL" ? input.reason : (input.note ?? null),
+        note: "reason" in input ? [input.reason, input.type === "STOCK_COUNT" ? input.note : null].filter(Boolean).join(". ") : (input.note ?? null),
         payload: input,
         payloadHash,
         reversesId,
@@ -250,6 +258,42 @@ export class SyncService {
       .from(products)
       .where(and(eq(products.cooperativeId, coop), inArray(products.id, unique)));
     if (found.length !== unique.length) throw new DomainError("Ada produk yang tidak dikenal");
+  }
+
+  /**
+   * Book stock when a shelf was counted, not when the count arrived: sales made after the count may have synced
+   * first, and those goods were still on the shelf. The per-cooperative lock keeps the figure still.
+   */
+  private async stockAt(tx: DbTx, coop: string, productIds: string[], at: Date): Promise<Map<string, number>> {
+    const rows = await tx
+      .select({ productId: stockMovements.productId, qty: sql<number>`SUM(${stockMovements.qtyDelta})::int` })
+      .from(stockMovements)
+      .innerJoin(transactions, eq(transactions.id, stockMovements.transactionId))
+      .where(and(eq(stockMovements.cooperativeId, coop), inArray(stockMovements.productId, productIds), lte(transactions.occurredAt, at)))
+      .groupBy(stockMovements.productId);
+    return new Map(rows.map((r) => [r.productId, Number(r.qty)]));
+  }
+
+  /**
+   * A later count already settled the shelf. Recording or undoing an older one on top would apply the same
+   * difference twice.
+   */
+  private async assertNoLaterCount(tx: DbTx, coop: string, productIds: string[], at: Date) {
+    const later = await tx
+      .selectDistinct({ name: products.name })
+      .from(stockMovements)
+      .innerJoin(transactions, eq(transactions.id, stockMovements.transactionId))
+      .innerJoin(products, eq(products.id, stockMovements.productId))
+      .where(and(
+        eq(transactions.cooperativeId, coop),
+        eq(transactions.type, "STOCK_COUNT"),
+        gt(transactions.occurredAt, at),
+        inArray(stockMovements.productId, productIds),
+        sql`NOT EXISTS (SELECT 1 FROM transactions r WHERE r.reverses_id = ${transactions.id})`,
+      ));
+    if (later.length) {
+      throw new DomainError(`${later.map((r) => r.name).join(", ")} sudah dihitung lagi sesudah itu, jadi hitungan yang lebih baru yang dipakai.`);
+    }
   }
 
   /** Two phones entering the same shelf would double it. The per-cooperative lock makes this check race-free. */
@@ -307,6 +351,8 @@ export class SyncService {
         memberId: transactions.memberId,
         reversesId: transactions.reversesId,
         createdBy: users.name,
+        /** Only counts need it: what was counted, and why it differed. */
+        count: sql<StockCountInput | null>`CASE WHEN ${transactions.type} = 'STOCK_COUNT' THEN ${transactions.payload} END`,
       })
       .from(transactions)
       .innerJoin(users, eq(users.id, transactions.createdById))
@@ -323,12 +369,12 @@ export class SyncService {
           .from(transactions)
           .where(and(eq(transactions.cooperativeId, coop), inArray(transactions.reversesId, ids)))
       : [];
-    const openingIds = page.filter((r) => r.type === "OPENING_STOCK").map((r) => r.id);
-    const openingRows = openingIds.length
+    const stockOnlyIds = page.filter((r) => r.type === "OPENING_STOCK" || r.type === "STOCK_COUNT").map((r) => r.id);
+    const stockOnlyRows = stockOnlyIds.length
       ? await this.db
           .select({ transactionId: stockMovements.transactionId, productId: stockMovements.productId, qty: stockMovements.qtyDelta })
           .from(stockMovements)
-          .where(and(eq(stockMovements.cooperativeId, coop), inArray(stockMovements.transactionId, openingIds)))
+          .where(and(eq(stockMovements.cooperativeId, coop), inArray(stockMovements.transactionId, stockOnlyIds)))
       : [];
     const reversedBy = new Map(reversals.map((r) => [r.reversesId!, r.id]));
 
@@ -346,13 +392,19 @@ export class SyncService {
     return {
       cursor: page.at(-1)?.serverSeq ?? since,
       hasMore,
-      transactions: page.map((r) => ({
+      transactions: page.map(({ count, ...r }) => ({
         ...r,
         occurredAt: r.occurredAt.toISOString(),
         reversedById: reversedBy.get(r.id) ?? null,
-        ...(r.type === "OPENING_STOCK"
-          ? { stockLines: openingRows.filter((l) => l.transactionId === r.id).map(({ productId, qty }) => ({ productId, qty })) }
+        ...(r.type === "OPENING_STOCK" || count
+          ? {
+              stockLines: stockOnlyRows.filter((l) => l.transactionId === r.id).map(({ productId, qty }) => {
+                const counted = count?.lines.find((l) => l.productId === productId)?.counted;
+                return { productId, qty, ...(counted === undefined ? {} : { counted }) };
+              }),
+            }
           : {}),
+        ...(count ? { reason: count.reason } : {}),
       })),
       products: productRows.map((p) => ({
         id: p.id, name: p.name, unit: p.unit, salePrice: p.salePrice, active: p.active, version: p.version,

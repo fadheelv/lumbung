@@ -36,6 +36,13 @@
       "when": 1798427431709,
       "tag": "0004_opening_balances",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798427840668,
+      "tag": "0005_stock_count",
+      "breakpoints": true
     }
   ]
 }

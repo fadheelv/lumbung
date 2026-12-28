@@ -46,6 +46,22 @@ export const OpeningStockInput = Base.extend({
     .max(100),
 });
 
+/**
+ * A physical count. The device sends what was on the shelf, not the difference: its idea of the stock may be
+ * missing another phone's sales, so the server works out the difference (see buildStockMovements).
+ */
+export const StockCountInput = Base.extend({
+  type: z.literal("STOCK_COUNT"),
+  /** Why the shelf and the book differ. Always asked, because this is how missing goods get explained. */
+  reason: z.string().trim().min(3).max(100),
+  lines: z
+    .array(z.object({ productId: Id, counted: z.number().int().nonnegative().max(1_000_000) }))
+    .min(1)
+    .max(100)
+    .refine((lines) => new Set(lines.map((l) => l.productId)).size === lines.length, "Satu produk dihitung dua kali"),
+});
+export type StockCountInput = z.infer<typeof StockCountInput>;
+
 /** Cash already in the drawer on day one. Allowed once per cooperative (reverse it to enter it again). */
 export const OpeningCashInput = Base.extend({
   type: z.literal("OPENING_CASH"),
@@ -98,6 +114,7 @@ export const TransactionInput = z.discriminatedUnion("type", [
   OpeningStockInput,
   OpeningCashInput,
   OpeningSavingInput,
+  StockCountInput,
 ]);
 export type TransactionInput = z.infer<typeof TransactionInput>;
 export type TransactionType = TransactionInput["type"];
@@ -111,6 +128,7 @@ export const TRANSACTION_TYPES = [
   "OPENING_STOCK",
   "OPENING_CASH",
   "OPENING_SAVING",
+  "STOCK_COUNT",
 ] as const satisfies readonly TransactionType[];
 
 /** Any transaction that is not itself a reversal. */
@@ -123,6 +141,7 @@ export function transactionTotal(tx: BaseTransactionInput): number {
     case "PURCHASE":
       return tx.lines.reduce((sum, l) => sum + l.qty * l.unitCost, 0);
     case "OPENING_STOCK":
+    case "STOCK_COUNT":
       return 0;
     case "OPENING_SAVING":
       return tx.amounts.POKOK + tx.amounts.WAJIB + tx.amounts.SUKARELA;

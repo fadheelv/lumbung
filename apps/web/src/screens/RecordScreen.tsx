@@ -3,17 +3,19 @@ import { useLiveQuery } from "dexie-react-hooks";
 import { ACCOUNTS, buildJournal, buildStockMovements, type BaseTransactionInput, type SavingType, type SyncedTransactionDto, transactionTotal } from "@lumbung/shared";
 import { db } from "../lib/db";
 import { engine } from "../lib/api";
-import { parseRupiah, rp, when } from "../lib/format";
+import { parseRupiah, rp, signed, when } from "../lib/format";
+import { useLocalStock } from "../lib/use-local-stock";
 import { Button, Card, CardTitle, Field, Input, Money, Segmented, Select, TotalLine } from "../components/ui";
 import { useToast } from "../components/Toast";
 
-type Kind = "PURCHASE" | "SAVING_DEPOSIT" | "SAVING_WITHDRAWAL" | "EXPENSE" | "OPENING_CASH" | "OPENING_SAVING" | "OPENING_STOCK";
+type Kind = "PURCHASE" | "STOCK_COUNT" | "SAVING_DEPOSIT" | "SAVING_WITHDRAWAL" | "EXPENSE" | "OPENING_CASH" | "OPENING_SAVING" | "OPENING_STOCK";
 type Tab = Exclude<Kind, `OPENING_${string}`> | "OPENING";
 const KINDS: { value: Kind; label: string; hint: string }[] = [
   { value: "PURCHASE", label: "Pembelian", hint: "Barang masuk dari pemasok." },
   { value: "SAVING_DEPOSIT", label: "Setor simpanan", hint: "Anggota menyetor uang ke koperasi." },
   { value: "SAVING_WITHDRAWAL", label: "Tarik simpanan", hint: "Anggota mengambil sebagian simpanannya." },
   { value: "EXPENSE", label: "Pengeluaran", hint: "Biaya operasional toko." },
+  { value: "STOCK_COUNT", label: "Stok opname", hint: "Samakan stok di buku dengan barang di rak. Pastikan semua perangkat sudah terkirim sebelum menghitung." },
   { value: "OPENING_CASH", label: "Saldo awal kas", hint: "Semua uang kas sebelum catatan pertama di Lumbung, termasuk uang simpanan anggota. Cukup sekali." },
   { value: "OPENING_SAVING", label: "Simpanan awal", hint: "Simpanan anggota sebelum pakai Lumbung. Sekali per anggota. Kas tidak bertambah, karena uangnya sudah ikut di saldo awal kas." },
   { value: "OPENING_STOCK", label: "Stok awal", hint: "Barang yang sudah ada sebelum pakai Lumbung. Sekali per produk, kas tidak berubah." },
@@ -32,7 +34,23 @@ const SAVING_TYPES: { value: SavingType; label: string }[] = [
   { value: "POKOK", label: "Pokok" }, { value: "WAJIB", label: "Wajib" }, { value: "SUKARELA", label: "Sukarela" },
 ];
 const NO_SAVINGS: Record<SavingType, string> = { POKOK: "", WAJIB: "", SUKARELA: "" };
+const COUNT_REASONS = ["Hitung rutin", "Rusak", "Kedaluwarsa", "Hilang", "Salah catat", "Dipakai sendiri"];
 const EXPENSE_PRESETS = ["Listrik", "Transport", "Alat tulis", "Kebersihan", "Air"];
+
+function Presets({ options, value, onPick }: { options: string[]; value: string; onPick: (v: string) => void }) {
+  return (
+    <div className="mt-2 flex flex-wrap gap-1.5">
+      {options.map((c) => (
+        <button
+          type="button" key={c} onClick={() => onPick(c)}
+          className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${value === c ? "border-brand bg-brand-soft text-brand" : "border-line hover:border-ink/30"}`}
+        >
+          {c}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 export function RecordScreen() {
   const toast = useToast();
@@ -45,6 +63,7 @@ export function RecordScreen() {
   const [qty, setQty] = useState("1");
   const [amount, setAmount] = useState("");
   const [category, setCategory] = useState("");
+  const [reason, setReason] = useState("");
   const [note, setNote] = useState("");
   const [savings, setSavings] = useState(NO_SAVINGS);
 
@@ -67,9 +86,13 @@ export function RecordScreen() {
     });
     return ids;
   }, []);
+  const localStock = useLocalStock(products);
+  /** An empty box for a count: a default figure would be saved by accident. */
+  const pickKind = (k: Kind) => { setKind(k); setQty(k === "STOCK_COUNT" ? "" : "1"); };
   const stockText = (t: SyncedTransactionDto) =>
-    t.stockLines?.map((l) => { const p = products?.find((x) => x.id === l.productId); return `${p?.name ?? "Produk"} ${l.qty} ${p?.unit ?? ""}`.trim(); }).join(", ");
+    t.stockLines?.map((l) => { const p = products?.find((x) => x.id === l.productId); return `${p?.name ?? "Produk"} ${l.counted ?? l.qty} ${p?.unit ?? ""}`.trim(); }).join(", ");
   const opening = kind === "OPENING_STOCK";
+  const counting = kind === "STOCK_COUNT";
   const memberName = (id: string | null) => members?.find((m) => m.id === id)?.name;
 
   const money = parseRupiah(amount);
@@ -78,8 +101,10 @@ export function RecordScreen() {
   const amounts = { POKOK: parseRupiah(savings.POKOK), WAJIB: parseRupiah(savings.WAJIB), SUKARELA: parseRupiah(savings.SUKARELA) };
   const savingsTotal = amounts.POKOK + amounts.WAJIB + amounts.SUKARELA;
   const cashDone = kind === "OPENING_CASH" && !!counted?.has("cash");
+  const bookStock = localStock.get(productId);
   const VALID: Record<Kind, boolean> = {
     PURCHASE: money > 0 && !!productId && quantity > 0,
+    STOCK_COUNT: !!productId && qty !== "" && reason.trim().length >= 3,
     EXPENSE: money > 0 && category.trim().length > 0,
     SAVING_DEPOSIT: money > 0 && !!memberId,
     SAVING_WITHDRAWAL: money > 0 && !!memberId,
@@ -94,6 +119,7 @@ export function RecordScreen() {
     if (!valid) return null;
     const base = { id: "00000000-0000-7000-8000-000000000000", occurredAt: new Date().toISOString(), ...(note.trim() ? { note: note.trim() } : {}) };
     if (kind === "PURCHASE") return { ...base, type: "PURCHASE", lines: [{ productId, qty: quantity, unitCost: money }] };
+    if (kind === "STOCK_COUNT") return { ...base, type: "STOCK_COUNT", reason: reason.trim(), lines: [{ productId, counted: quantity }] };
     if (kind === "OPENING_STOCK") return { ...base, type: "OPENING_STOCK", lines: [{ productId, qty: quantity }] };
     if (kind === "OPENING_CASH") return { ...base, type: "OPENING_CASH", amount: money };
     if (kind === "OPENING_SAVING") return { ...base, type: "OPENING_SAVING", memberId, amounts };
@@ -101,22 +127,23 @@ export function RecordScreen() {
     return { ...base, type: kind, memberId, savingType, amount: money };
     // amounts is rebuilt every render; savings is what it comes from
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [valid, kind, productId, quantity, money, category, memberId, savingType, note, savings]);
+  }, [valid, kind, productId, quantity, money, category, memberId, savingType, note, savings, reason]);
 
   const journal = draft ? buildJournal(draft) : [];
-  const stock = draft ? buildStockMovements(draft) : [];
+  const stock = draft ? buildStockMovements(draft, localStock) : [];
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (!draft) return;
     const { id: _placeholder, occurredAt: _now, ...body } = draft;
     await engine.record(body as Parameters<typeof engine.record>[0]);
-    toast(opening ? `Stok awal ${product?.name} ${quantity} ${product?.unit} tersimpan` : `${KINDS.find((k) => k.value === kind)!.label} ${rp(transactionTotal(draft))} tersimpan`);
-    if (opening) setProductId("");
+    toast(opening || counting ? `${label.label} ${product?.name} ${quantity} ${product?.unit} tersimpan` : `${KINDS.find((k) => k.value === kind)!.label} ${rp(transactionTotal(draft))} tersimpan`);
+    if (opening || counting) setProductId("");
+    setReason("");
     if (kind === "OPENING_SAVING") { setMemberId(""); setSavings(NO_SAVINGS); }
     setAmount("");
     setNote("");
-    setQty("1");
+    setQty(counting ? "" : "1");
     void engine.sync().catch(() => undefined);
   }
 
@@ -127,9 +154,9 @@ export function RecordScreen() {
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <Segmented<Tab>
           label="Jenis catatan" value={kind.startsWith("OPENING_") ? "OPENING" : (kind as Tab)} options={TABS}
-          onChange={(t) => setKind(t === "OPENING" ? "OPENING_CASH" : t)}
+          onChange={(t) => pickKind(t === "OPENING" ? "OPENING_CASH" : t)}
         />
-        {kind.startsWith("OPENING_") && <Segmented label="Data awal" value={kind} options={OPENINGS} onChange={setKind} />}
+        {kind.startsWith("OPENING_") && <Segmented label="Data awal" value={kind} options={OPENINGS} onChange={pickKind} />}
         <p className="text-sm text-muted">{label.hint}</p>
       </div>
 
@@ -137,7 +164,7 @@ export function RecordScreen() {
         <form onSubmit={submit}>
           <Card className="space-y-4">
             <div className="grid gap-4 sm:grid-cols-2">
-              {(kind === "PURCHASE" || opening) && (
+              {(kind === "PURCHASE" || opening || counting) && (
                 <>
                   <Field label="Produk" hint={opening && counted?.has(productId) ? "Stok awal produk ini sudah diisi. Kalau salah, batalkan dulu di Riwayat." : undefined}>
                     <Select value={productId} onChange={(e) => setProductId(e.target.value)} required>
@@ -148,10 +175,18 @@ export function RecordScreen() {
                       })}
                     </Select>
                   </Field>
-                  <Field label={`Jumlah${product ? ` (${product.unit})` : ""}`} hint={product && typeof product.stock === "number" ? `Stok sekarang ${product.stock} ${product.unit}` : undefined}>
+                  <Field label={`${counting ? "Jumlah di rak" : "Jumlah"}${product ? ` (${product.unit})` : ""}`} hint={product && bookStock !== undefined ? `Stok di buku ${bookStock} ${product.unit}` : undefined}>
                     <Input inputMode="numeric" value={qty} onChange={(e) => setQty(e.target.value.replace(/\D/g, ""))} />
                   </Field>
                 </>
+              )}
+              {counting && (
+                <div className="sm:col-span-2">
+                  <Field label="Alasan">
+                    <Input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={100} placeholder="Tulis sendiri, atau pilih di bawah" />
+                  </Field>
+                  <Presets options={COUNT_REASONS} value={reason} onPick={setReason} />
+                </div>
               )}
               {kind === "OPENING_SAVING" && (
                 <>
@@ -197,26 +232,17 @@ export function RecordScreen() {
                   <Field label="Untuk apa">
                     <Input value={category} onChange={(e) => setCategory(e.target.value)} placeholder="Tulis sendiri, atau pilih di bawah" />
                   </Field>
-                  <div className="mt-2 flex flex-wrap gap-1.5">
-                    {EXPENSE_PRESETS.map((c) => (
-                      <button
-                        type="button" key={c} onClick={() => setCategory(c)}
-                        className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${category === c ? "border-brand bg-brand-soft text-brand" : "border-line hover:border-ink/30"}`}
-                      >
-                        {c}
-                      </button>
-                    ))}
-                  </div>
+                  <Presets options={EXPENSE_PRESETS} value={category} onPick={setCategory} />
                 </div>
               )}
-              {!opening && kind !== "OPENING_SAVING" && <Field
+              {!opening && !counting && kind !== "OPENING_SAVING" && <Field
                 label={kind === "PURCHASE" ? "Harga beli per satuan" : "Jumlah uang"}
                 hint={cashDone ? "Saldo awal kas sudah diisi. Kalau salah, batalkan dulu di Riwayat."
                   : kind === "PURCHASE" && product ? `Harga jual sekarang ${rp(product.salePrice)} / ${product.unit}` : undefined}
               >
                 <Input inputMode="numeric" disabled={cashDone} value={amount ? rp(money) : ""} onChange={(e) => setAmount(e.target.value)} placeholder="Rp0" className="font-semibold" />
               </Field>}
-              <Field label="Catatan" hint={kind.startsWith("OPENING_") ? "Boleh kosong. Misalnya siapa yang menghitung." : "Boleh kosong. Misalnya nama pemasok atau nomor nota."}>
+              <Field label="Catatan" hint={counting || kind.startsWith("OPENING_") ? "Boleh kosong. Misalnya siapa yang menghitung." : "Boleh kosong. Misalnya nama pemasok atau nomor nota."}>
                 <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} />
               </Field>
             </div>
@@ -239,6 +265,19 @@ export function RecordScreen() {
               <p className="text-sm text-muted">
                 Stok {product.name} <span className="font-semibold text-ok">+{quantity} {product.unit}</span>. Kas dan akun lain tidak berubah, karena tidak ada uang yang berpindah.
               </p>
+            ) : counting && product && qty !== "" && bookStock !== undefined ? (
+              <>
+                <dl className="space-y-1.5 text-sm">
+                  <div className="flex justify-between gap-4"><dt>Stok di buku</dt><dd className="tabular-nums">{bookStock} {product.unit}</dd></div>
+                  <div className="flex justify-between gap-4"><dt>Jumlah di rak</dt><dd className="tabular-nums">{quantity} {product.unit}</dd></div>
+                </dl>
+                <div className="mt-2">
+                  <TotalLine label="Selisih" size="md">{signed(quantity - bookStock)} {product.unit}</TotalLine>
+                </div>
+                <p className="mt-3 text-sm text-muted">Kas tidak berubah. Selisih pastinya dihitung server saat catatan ini terkirim.</p>
+              </>
+            ) : counting ? (
+              <p className="text-sm text-muted">Setelah produk dan jumlahnya diisi, di sini muncul selisihnya dengan buku.</p>
             ) : journal.length === 0 ? (
               <p className="text-sm text-muted">Setelah isian lengkap, di sini muncul akun mana yang bertambah dan berkurang.</p>
             ) : (

@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Download } from "lucide-react";
 import { db } from "../lib/db";
 import { authedGet } from "../lib/api";
-import { rp, when } from "../lib/format";
+import { rp, TYPE_LABEL, when } from "../lib/format";
 import { useOnline } from "../lib/useOnline";
 import { Badge, Button, Card, CardTitle, Empty, Money, Skeleton, TotalLine } from "../components/ui";
 import { useToast } from "../components/Toast";
@@ -19,6 +19,7 @@ interface Dashboard {
   anomalies: {
     negativeStock: { id: string; name: string; stock: number }[];
     negativeSavings: { id: string; memberNo: string; name: string; balance: number }[];
+    staleCounts?: { id: string; name: string; unit: string; qty: number }[];
     rejectedEntries: { id: string; type: string | null; total: number | null; reason: string; occurredAt: string | null; rejectedAt: string; createdBy: string }[];
     lateEntries: { id: string; type: string; total: number; occurredAt: string; receivedAt: string; createdBy: string }[];
   };
@@ -112,10 +113,11 @@ export function SummaryScreen() {
 
   type Issue = { key: string; severe: boolean; title: string; detail: string };
   const issues: Issue[] = [
-    ...rejected.map((r) => ({ key: `r${r.id}`, severe: true, title: `Ditolak server${r.total != null ? `, ${rp(r.total)}` : ""}`, detail: `Dicatat ${r.createdBy}: ${r.reason}. Belum masuk buku; cek perangkat pencatat.` })),
-    ...data.anomalies.negativeStock.map((p) => ({ key: `s${p.id}`, severe: true, title: `Stok ${p.name} minus ${Math.abs(p.stock)}`, detail: "Biasanya dua perangkat menjual stok terakhir saat offline. Hitung ulang stok fisik." })),
+    ...rejected.map((r) => ({ key: `r${r.id}`, severe: true, title: `Ditolak server${r.total ? `, ${rp(r.total)}` : ""}`, detail: `Dicatat ${r.createdBy}: ${r.reason}. Belum masuk buku; cek perangkat pencatat.` })),
+    ...data.anomalies.negativeStock.map((p) => ({ key: `s${p.id}`, severe: true, title: `Stok ${p.name} minus ${Math.abs(p.stock)}`, detail: "Biasanya dua perangkat menjual stok terakhir saat offline. Hitung barangnya, lalu isi di Catat: Stok opname." })),
+    ...(data.anomalies.staleCounts ?? []).map((p) => ({ key: `c${p.id}`, severe: false, title: `Stok ${p.name} perlu dihitung ulang`, detail: `Ada catatan ${Math.abs(p.qty)} ${p.unit} dari sebelum stok opname yang baru terkirim sesudahnya, jadi stok di buku bisa meleset. Isi lagi di Catat: Stok opname.` })),
     ...data.anomalies.negativeSavings.map((m) => ({ key: `m${m.id}`, severe: true, title: `Simpanan ${m.name} (${m.memberNo}) minus`, detail: `Saldo ${rp(m.balance)}. Periksa penarikan terakhir anggota ini.` })),
-    ...late.map((t) => ({ key: `l${t.id}`, severe: false, title: `Masuk terlambat, ${rp(t.total)}`, detail: `Dicatat ${t.createdBy} untuk ${when(t.occurredAt)}, baru diterima ${when(t.receivedAt)}. Wajar setelah lama offline; pastikan bukan perubahan buku lama.` })),
+    ...late.map((t) => ({ key: `l${t.id}`, severe: false, title: `Masuk terlambat, ${t.total ? rp(t.total) : (TYPE_LABEL[t.type as keyof typeof TYPE_LABEL] ?? t.type).toLowerCase()}`, detail: `Dicatat ${t.createdBy} untuk ${when(t.occurredAt)}, baru diterima ${when(t.receivedAt)}. Wajar setelah lama offline; pastikan bukan perubahan buku lama.` })),
   ];
 
   const figures: { label: string; value: ReactNode; note?: ReactNode; alert?: boolean }[] = [

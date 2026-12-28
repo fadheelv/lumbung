@@ -59,8 +59,13 @@ export const SyncedTransactionDto = z.object({
   memberId: z.string().uuid().nullable(),
   reversesId: z.string().uuid().nullable(),
   reversedById: z.string().uuid().nullable(),
-  /** What an OPENING_STOCK counted; it has no amount to recognise it by. Absent for other types and older servers. */
-  stockLines: z.array(z.object({ productId: z.string().uuid(), qty: z.number().int() })).optional(),
+  /**
+   * What an OPENING_STOCK or STOCK_COUNT changed; they have no amount to recognise them by. `qty` is the change,
+   * `counted` what was on the shelf (counts only). Absent for other types and older servers.
+   */
+  stockLines: z.array(z.object({ productId: z.string().uuid(), qty: z.number().int(), counted: z.number().int().optional() })).optional(),
+  /** Why a STOCK_COUNT differed from the book. */
+  reason: z.string().optional(),
 });
 export type SyncedTransactionDto = z.infer<typeof SyncedTransactionDto>;
 

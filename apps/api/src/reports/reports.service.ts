@@ -33,7 +33,7 @@ export class ReportsService {
             (now() AT TIME ZONE ${TZ})::date, interval '1 day')::date AS day
         )
         SELECT to_char(d.day, 'YYYY-MM-DD') AS day,
-          COUNT(DISTINCT t.id) FILTER (WHERE t.type NOT IN ('REVERSAL', 'OPENING_STOCK', 'OPENING_CASH', 'OPENING_SAVING'))::int AS transactions,
+          COUNT(DISTINCT t.id) FILTER (WHERE t.type NOT IN ('REVERSAL', 'OPENING_STOCK', 'OPENING_CASH', 'OPENING_SAVING', 'STOCK_COUNT'))::int AS transactions,
           COALESCE(SUM(jl.credit - jl.debit), 0)::bigint AS sales
         FROM days d
         LEFT JOIN transactions t
@@ -72,6 +72,25 @@ export class ReportsService {
           AND t.received_at >= now() - make_interval(days => ${LATE_ENTRY_LOOKBACK_DAYS}::int)
           AND t.received_at - t.occurred_at > make_interval(days => ${LATE_ENTRY_DAYS}::int)
         ORDER BY t.received_at DESC LIMIT 20`)
+    ).rows;
+
+    // Happened before a shelf was counted but synced after it. The count already saw those goods gone, so the
+    // book now subtracts them twice. Only a new count can settle it, and a new count clears this.
+    const staleCounts = (
+      await this.db.execute<{ id: string; name: string; unit: string; qty: number }>(sql`
+        WITH latest AS (
+          SELECT DISTINCT ON (sm.product_id) sm.product_id, c.occurred_at, c.server_seq
+          FROM transactions c JOIN stock_movements sm ON sm.transaction_id = c.id
+          WHERE c.cooperative_id = ${coop} AND c.type = 'STOCK_COUNT'
+            AND NOT EXISTS (SELECT 1 FROM transactions r WHERE r.reverses_id = c.id)
+          ORDER BY sm.product_id, c.occurred_at DESC
+        )
+        SELECT p.id, p.name, p.unit, SUM(sm.qty_delta)::int AS qty
+        FROM latest l
+        JOIN stock_movements sm ON sm.product_id = l.product_id
+        JOIN transactions t ON t.id = sm.transaction_id AND t.server_seq > l.server_seq AND t.occurred_at < l.occurred_at
+        JOIN products p ON p.id = l.product_id
+        GROUP BY p.id HAVING SUM(sm.qty_delta) <> 0 ORDER BY p.name`)
     ).rows;
 
     // Refused by the server and still sitting on someone's phone: not recorded, not discarded.
@@ -143,6 +162,7 @@ export class ReportsService {
       /** Needs the treasurer's attention: offline sales or withdrawals that went below zero. */
       anomalies: {
         negativeStock: stockAlerts.filter((p) => p.stock < 0).map((p) => ({ id: p.id, name: p.name, stock: p.stock })),
+        staleCounts: staleCounts.map((p) => ({ id: p.id, name: p.name, unit: p.unit, qty: Number(p.qty) })),
         negativeSavings: negativeSavings.map((m) => ({ id: m.id, memberNo: m.member_no, name: m.name, balance: m.balance })),
         rejectedEntries: rejected.map((r) => ({
           id: r.id,

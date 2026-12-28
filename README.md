@@ -14,7 +14,7 @@ with no signal, syncs safely when the phone reconnects, and keeps a ledger that 
 | Role | Can do |
 |---|---|
 | Kasir (cashier) | Record sales in ≤3 taps, offline or online |
-| Bendahara (treasurer) | Purchases, opening balances (cash, savings, stock), member savings, expenses, reversals, products and members, monthly export |
+| Bendahara (treasurer) | Purchases, stock counts, opening balances (cash, savings, stock), member savings, expenses, reversals, products and members, monthly export |
 | Ketua (chair) | Read-only dashboard: active days, cash, low stock, anomalies, audit log |
 
 ## Architecture
@@ -48,6 +48,7 @@ packages/shared Zod schemas, journal rules, roles — used by both sides
 | Roles enforced on the server | Route guards + per-transaction-type permission map | `api.spec.ts` › roles |
 | A shelf is counted once | `OPENING_STOCK` adds quantities with no journal, once per product until reversed, checked under the same lock | `api.spec.ts` › opening stock |
 | Opening savings are not counted as extra cash | `OPENING_SAVING` moves opening equity to member savings and never touches cash; once per member | `api.spec.ts` › opening balances |
+| A stock count is right even if it syncs late | The phone sends what is on the shelf; the server compares it with the book at the time of the count, under the lock, and flags earlier sales that arrive afterwards | `api.spec.ts` › stock count |
 | Offline conflicts are surfaced, not lost | Two phones overselling are both accepted; negative stock/savings appear on the dashboard | `api.spec.ts` › flags negative stock |
 | A bad item never blocks the queue | Per-item validation and DB transaction; permanent vs. temporary rejection | `sync.test.ts`, `api.spec.ts` |
 
