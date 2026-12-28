@@ -13,9 +13,36 @@ with no signal, syncs safely when the phone reconnects, and keeps a ledger that 
 
 | Role | Can do |
 |---|---|
-| Kasir (cashier) | Record sales in ≤3 taps, offline or online |
+| Kasir (cashier) | Record sales in ≤3 taps, offline or online; print or share a receipt |
 | Bendahara (treasurer) | Purchases, stock counts, opening balances (cash, savings, stock), member savings, expenses, reversals, products and members, monthly export |
-| Ketua (chair) | Read-only dashboard: active days, cash, low stock, anomalies, audit log |
+| Ketua (chair) | Read-only dashboard by month or recent days: active days, cash, low stock, anomalies, audit log |
+
+## Screenshots
+
+The interface is in Indonesian, the language of the people who use it. All data shown is fictional.
+
+![Till: products on the left, the cart, change and total on the right](docs/screenshots/till.png)
+
+*Till. Products bought most often come first, with the stock left on each.*
+
+![Purchase form with three products and a panel showing how cash and stock will change](docs/screenshots/purchase.png)
+
+*A supplier's note entered in one go. The panel on the right shows what will change before anything is saved.*
+
+![History grouped by day, with one purchase opened to show its lines](docs/screenshots/history.png)
+
+*History. Every entry opens to its lines; mistakes are reversed, never deleted.*
+
+![Summary with the cash balance, daily sales and things to check](docs/screenshots/summary.png)
+
+*Summary for the treasurer and the chair.*
+
+<p>
+  <img src="docs/screenshots/phone-online.png" width="260" alt="Phone till with everything sent">
+  <img src="docs/screenshots/phone-offline.png" width="260" alt="Phone till without signal, one entry waiting to be sent">
+</p>
+
+*On a phone, with signal and without. The waiting entry is sent by itself once the signal is back.*
 
 ## Architecture
 
@@ -93,7 +120,7 @@ pnpm test                    # shared unit tests, web sync engine tests, API int
 | GET | `/sync/pull?since=&limit=` | any |
 | GET/POST/PATCH | `/products` | read: any · write: bendahara |
 | GET/POST/PATCH | `/members` | read: any · write: bendahara |
-| GET | `/reports/dashboard?days=` | bendahara, ketua |
+| GET | `/reports/dashboard?days=` or `?month=YYYY-MM` | bendahara, ketua |
 | GET | `/reports/monthly.csv?month=YYYY-MM` | bendahara, ketua |
 | GET | `/audit-logs` | bendahara, ketua |
 | GET | `/health` | public |
