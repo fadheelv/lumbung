@@ -1,0 +1,15 @@
+# Only what the build reads. Local secrets and notes must never end up in an image layer.
+**
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.base.json
+!apps
+!packages
+**/node_modules
+**/dist
+**/dev-dist
+**/coverage
+**/*.tsbuildinfo
+**/.env
+**/.env.*

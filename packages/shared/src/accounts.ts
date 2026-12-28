@@ -19,3 +19,6 @@ export interface UserDto {
   active: boolean;
   mustChangePassword: boolean;
 }
+
+/** Public on purpose: it opens the fictional demo cooperative and nothing else. */
+export const DEMO_PASSWORD = "lumbung-demo";

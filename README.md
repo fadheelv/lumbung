@@ -104,6 +104,9 @@ Demo logins: `kasir`, `bendahara`, `ketua`, password `lumbung-demo` (override wi
 
 To try offline mode: log in once, open DevTools → Network → Offline, record a few sales, go back online.
 
+To run it the way it runs in production, in one container: `docker compose up --build`, then open
+http://localhost:8080. Hosting is described in [docs/deploy.md](docs/deploy.md).
+
 ### Tests
 
 ```bash

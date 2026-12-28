@@ -1,9 +1,10 @@
-import { Body, Controller, Get, HttpCode, Post, Req } from "@nestjs/common";
+import { Body, Controller, Get, HttpCode, Post, Req, UseGuards } from "@nestjs/common";
 import type { Request } from "express";
 import { Throttle } from "@nestjs/throttler";
 import { NewPassword } from "@lumbung/shared";
 import { z } from "zod";
 import { AllowTemporaryPassword, CurrentUser, Public, type AuthUser } from "../common/auth-user";
+import { NotInDemo } from "../common/not-in-demo";
 import { ZodPipe } from "../common/zod.pipe";
 import { AuthService } from "./auth.service";
 
@@ -26,6 +27,7 @@ export class AuthController {
   }
 
   @AllowTemporaryPassword()
+  @UseGuards(NotInDemo)
   @Post("password")
   @HttpCode(200)
   changePassword(@CurrentUser() user: AuthUser, @Body(new ZodPipe(PasswordBody)) body: z.infer<typeof PasswordBody>, @Req() req: Request) {

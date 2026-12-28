@@ -1,7 +1,8 @@
-import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post } from "@nestjs/common";
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, UseGuards } from "@nestjs/common";
 import { Role, Username } from "@lumbung/shared";
 import { z } from "zod";
 import { CurrentUser, Roles, type AuthUser } from "../common/auth-user";
+import { NotInDemo } from "../common/not-in-demo";
 import { ZodPipe } from "../common/zod.pipe";
 import { UsersService } from "./users.service";
 
@@ -21,11 +22,13 @@ export class UsersController {
     return this.users.list(user);
   }
 
+  @UseGuards(NotInDemo)
   @Post()
   create(@CurrentUser() user: AuthUser, @Body(new ZodPipe(UserBody as z.ZodType<z.infer<typeof UserBody>>)) body: z.infer<typeof UserBody>) {
     return this.users.create(user, body);
   }
 
+  @UseGuards(NotInDemo)
   @Patch(":id")
   update(
     @CurrentUser() user: AuthUser,
@@ -35,6 +38,7 @@ export class UsersController {
     return this.users.update(user, id, body);
   }
 
+  @UseGuards(NotInDemo)
   @Post(":id/reset-password")
   @HttpCode(200)
   resetPassword(@CurrentUser() user: AuthUser, @Param("id", new ParseUUIDPipe()) id: string) {

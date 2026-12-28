@@ -1,5 +1,6 @@
-import { useState, type FormEvent } from "react";
-import { login } from "../lib/api";
+import { useEffect, useState, type FormEvent } from "react";
+import { DEMO_PASSWORD } from "@lumbung/shared";
+import { isDemo, login } from "../lib/api";
 import { Button, Field, Input, PasswordInput } from "../components/ui";
 import { AuthPage } from "../components/AuthPage";
 
@@ -9,8 +10,10 @@ export function LoginScreen({ onDone }: { onDone: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  async function submit(e: FormEvent) {
-    e.preventDefault();
+  const [demo, setDemo] = useState(false);
+  useEffect(() => { void isDemo().then(setDemo); }, []);
+
+  async function enter(username: string, password: string) {
     setBusy(true);
     setError(null);
     try {
@@ -24,8 +27,8 @@ export function LoginScreen({ onDone }: { onDone: () => void }) {
   }
 
   return (
-    <AuthPage title="Masuk" intro="Pakai akun dari bendahara koperasi." footer="Lupa kata sandi? Hubungi bendahara.">
-      <form onSubmit={submit} className="space-y-4">
+    <AuthPage title="Masuk" intro={demo ? "Ini versi demo. Datanya fiktif dan dibuat ulang tiap hari." : "Pakai akun dari bendahara koperasi."} footer={demo ? undefined : "Lupa kata sandi? Hubungi bendahara."}>
+      <form onSubmit={(e: FormEvent) => { e.preventDefault(); void enter(username, password); }} className="space-y-4">
         <Field label="Nama pengguna">
           <Input autoComplete="username" autoCapitalize="none" value={username} onChange={(e) => setUsername(e.target.value)} required />
         </Field>
@@ -35,6 +38,16 @@ export function LoginScreen({ onDone }: { onDone: () => void }) {
         {error && <p role="alert" className="rounded-lg bg-alert-soft px-3 py-2 text-sm text-alert">{error}</p>}
         <Button type="submit" disabled={busy} className="min-h-11 w-full">{busy ? "Memeriksa..." : "Masuk"}</Button>
       </form>
+      {demo && (
+        <div className="mt-6 border-t border-line pt-5">
+          <p className="mb-3 text-sm text-muted">Atau langsung coba sebagai</p>
+          <div className="grid grid-cols-3 gap-2">
+            {["Bendahara", "Kasir", "Ketua"].map((role) => (
+              <Button key={role} type="button" variant="secondary" disabled={busy} className="!px-2" onClick={() => void enter(role.toLowerCase(), DEMO_PASSWORD)}>{role}</Button>
+            ))}
+          </div>
+        </div>
+      )}
     </AuthPage>
   );
 }

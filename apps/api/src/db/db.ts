@@ -14,7 +14,10 @@ export const DB = Symbol("DB");
 export const POOL = Symbol("POOL");
 
 export function createPool(url: string): Pool {
-  return new Pool({ connectionString: url, max: 10 });
+  const pool = new Pool({ connectionString: url, max: 10 });
+  // Hosted databases drop idle connections when they go to sleep. Without a listener that would stop the whole process.
+  pool.on("error", (err) => console.warn(`Koneksi database yang menganggur terputus: ${err.message}`));
+  return pool;
 }
 
 export function createDb(pool: Pool): Db {

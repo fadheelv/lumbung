@@ -41,6 +41,16 @@ export async function login(username: string, password: string): Promise<Session
   return session;
 }
 
+/** Whether this server is the public demo. Unreachable counts as no: the form works either way. */
+export async function isDemo(): Promise<boolean> {
+  try {
+    const res = await fetch(`${API_URL}/health`);
+    return res.ok && ((await res.json()) as { demo?: boolean }).demo === true;
+  } catch {
+    return false;
+  }
+}
+
 export async function logout(): Promise<void> {
   // Pending items stay in the outbox; they belong to the cooperative and are sent after the next login.
   clearDrafts();
