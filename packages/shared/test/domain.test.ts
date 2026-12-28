@@ -173,3 +173,14 @@ describe("device clock", () => {
     expect(effectiveOccurredAt(future, now)).toEqual({ at: now, clamped: true });
   });
 });
+
+describe("oversized input", () => {
+  it("is refused by its length, without a complaint per line", () => {
+    const base = { id: "0199c0de-0000-7000-8000-000000000001", occurredAt: new Date().toISOString(), reason: "Hitung rutin" };
+    for (const type of ["SALE", "PURCHASE", "OPENING_STOCK", "STOCK_COUNT"]) {
+      const result = TransactionInput.safeParse({ ...base, type, lines: new Array(50_000).fill(null) });
+      expect(result.success).toBe(false);
+      expect(result.error!.issues).toHaveLength(1);
+    }
+  });
+});

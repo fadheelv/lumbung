@@ -16,22 +16,25 @@ const Base = z.object({
 export const SavingType = z.enum(["POKOK", "WAJIB", "SUKARELA"]);
 export type SavingType = z.infer<typeof SavingType>;
 
+export const MAX_LINES = 100;
+
+/**
+ * The length is checked before any line is looked at. Zod reports every bad element of an array that is too long,
+ * so without this one request of half a million junk lines takes the server hundreds of megabytes to refuse.
+ */
+const checkedLines = <T extends z.ZodTypeAny>(lines: T) => z.array(z.unknown()).min(1).max(MAX_LINES).pipe(lines);
+const linesOf = <T extends z.ZodTypeAny>(line: T) => checkedLines(z.array(line));
+
 export const SaleInput = Base.extend({
   type: z.literal("SALE"),
   memberId: Id.optional(),
-  lines: z
-    .array(z.object({ productId: Id, qty: Qty, unitPrice: Rupiah.nonnegative() }))
-    .min(1)
-    .max(100),
+  lines: linesOf(z.object({ productId: Id, qty: Qty, unitPrice: Rupiah.nonnegative() })),
 });
 
 export const PurchaseInput = Base.extend({
   type: z.literal("PURCHASE"),
   supplier: z.string().max(120).optional(),
-  lines: z
-    .array(z.object({ productId: Id, qty: Qty, unitCost: Rupiah.nonnegative() }))
-    .min(1)
-    .max(100),
+  lines: linesOf(z.object({ productId: Id, qty: Qty, unitCost: Rupiah.nonnegative() })),
 });
 
 /**
@@ -40,10 +43,7 @@ export const PurchaseInput = Base.extend({
  */
 export const OpeningStockInput = Base.extend({
   type: z.literal("OPENING_STOCK"),
-  lines: z
-    .array(z.object({ productId: Id, qty: Qty }))
-    .min(1)
-    .max(100),
+  lines: linesOf(z.object({ productId: Id, qty: Qty })),
 });
 
 /**
@@ -54,11 +54,11 @@ export const StockCountInput = Base.extend({
   type: z.literal("STOCK_COUNT"),
   /** Why the shelf and the book differ. Always asked, because this is how missing goods get explained. */
   reason: z.string().trim().min(3).max(100),
-  lines: z
-    .array(z.object({ productId: Id, counted: z.number().int().nonnegative().max(1_000_000) }))
-    .min(1)
-    .max(100)
-    .refine((lines) => new Set(lines.map((l) => l.productId)).size === lines.length, "Satu produk dihitung dua kali"),
+  lines: checkedLines(
+    z
+      .array(z.object({ productId: Id, counted: z.number().int().nonnegative().max(1_000_000) }))
+      .refine((lines) => new Set(lines.map((l) => l.productId)).size === lines.length, "Satu produk dihitung dua kali"),
+  ),
 });
 export type StockCountInput = z.infer<typeof StockCountInput>;
 
