@@ -11,7 +11,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@fontsource-variable/public-sans": "^5.3.1",
+    "@fontsource-variable/radio-canada": "^6.0.1",
     "@lumbung/shared": "workspace:*",
     "dexie": "^4.0.10",
     "dexie-react-hooks": "^1.1.7",

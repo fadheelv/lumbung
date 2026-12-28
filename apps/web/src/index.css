@@ -1,18 +1,27 @@
 @import "tailwindcss";
-@import "@fontsource-variable/public-sans";
+@import "@fontsource-variable/radio-canada";
 
 /*
  * Design tokens. Everything visual comes from here, so a re-skin is a change to this block only.
- * Palette "Laut": teal brand colour (buttons, active nav, logo) on cool neutrals.
+ * The model is a paper cash book: a deep teal cover (the menu), white pages, ruled lines, square corners.
+ * Palette "Laut": cool neutrals and one teal kept for actions, the current choice and the chart.
  * Status colours are separate and must not be reused for branding: ok = green, grain = amber warning, alert = red.
  */
 @theme {
-  --font-sans: "Public Sans Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-sans: "Radio Canada Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 
-  --color-paper: #f3f6f6;
-  --color-ink: #152321;
-  --color-muted: #5e6f6c;
-  --color-line: #dde6e5;
+  /* Type scale. Read at arm's length by people of every age, so nothing goes below 14px and body text is 16px. */
+  --text-xs: 0.875rem;    --text-xs--line-height: 1.25rem;
+  --text-sm: 1rem;        --text-sm--line-height: 1.5rem;
+  --text-base: 1.0625rem; --text-base--line-height: 1.5rem;
+  --text-lg: 1.25rem;     --text-lg--line-height: 1.75rem;
+  --text-xl: 1.5rem;      --text-xl--line-height: 2rem;
+  --text-2xl: 1.75rem;    --text-2xl--line-height: 2.25rem;
+
+  --color-paper: #f5f8f7;
+  --color-ink: #14211f;
+  --color-muted: #4a5b58;
+  --color-line: #e3e9e8;
   --color-brand: #0f766e;
   --color-brand-dark: #0a3a37;
   --color-brand-soft: #dcf2ee;
@@ -28,6 +37,11 @@
   --color-info: #1d6fa5;
   --color-info-soft: #e5f1f8;
 
+  /* Paper has corners. One small radius for everything that can be pressed or typed in. */
+  --radius-md: 3px;
+  --radius-lg: 4px;
+  --radius-xl: 4px;
+
   /* Only things that float get a shadow (cart bar, dialogs, toasts). Panels sit flat on the page. */
   --shadow-pop: 0 -8px 24px -12px rgb(16 36 34 / 0.25);
   --shadow-float: 0 12px 32px -12px rgb(10 58 55 / 0.35), 0 2px 6px -2px rgb(10 58 55 / 0.12);
@@ -42,23 +56,37 @@
 /* In the base layer so a component's own focus style (inputs use a teal ring) wins over this default. */
 @layer base {
   html, body, #root { height: 100%; }
-  body { @apply bg-paper text-ink antialiased; font-variant-numeric: tabular-nums; font-feature-settings: "cv11"; }
+  body { @apply bg-white text-ink antialiased; letter-spacing: -0.012em; font-variant-numeric: tabular-nums; }
   button { cursor: pointer; }
   button:disabled { cursor: not-allowed; }
-  :focus-visible { outline: 3px solid color-mix(in srgb, var(--color-grain) 70%, white); outline-offset: 2px; }
+  :focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
 }
+
+/* The cover: the same components on deep teal. Only the token values change. */
+.cover {
+  --color-ink: #ffffff;
+  --color-muted: #b3cfcb;
+  --color-line: rgb(255 255 255 / 0.2);
+  --color-ok: #a5dfb6;
+  --color-grain: #f3bf4b;
+  --color-alert: #ffc0b6;
+  --color-alert-soft: rgb(255 255 255 / 0.12);
+  background: var(--color-brand-dark);
+  color: var(--color-ink);
+}
+.cover :focus-visible { outline-color: #ffffff; }
 
 dialog::backdrop { background: rgb(10 30 28 / 0.45); }
 dialog[open] { animation: var(--animate-pop); }
 
-/* Bottom edge of the receipt (struk): torn-paper zigzag. */
-.struk-edge {
-  --tooth: 12px;
-  height: calc(var(--tooth) / 2);
-  -webkit-mask: conic-gradient(from 135deg at top, #0000, #000 1deg 89deg, #0000 90deg) 50% / var(--tooth) 100%;
-  mask: conic-gradient(from 135deg at top, #0000, #000 1deg 89deg, #0000 90deg) 50% / var(--tooth) 100%;
-}
-
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* A receipt is on the page only while it is being printed, and then it is the only thing printed. */
+.print-slip { display: none; }
+@media print {
+  @page { margin: 3mm; }
+  body:has(> .print-slip) > :not(.print-slip) { display: none !important; }
+  .print-slip { display: block; max-width: 74mm; color: #000; font-size: 12px; line-height: 1.4; }
 }

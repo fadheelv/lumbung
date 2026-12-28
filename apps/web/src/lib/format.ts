@@ -5,6 +5,9 @@ export const rp = formatRupiah;
 /** A change in stock, with a real minus sign: "+3", "−3", "0". */
 export const signed = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : "0");
 
+/** Money with its direction: "+Rp5.000", "−Rp5.000", "Rp0". */
+export const signedRp = (n: number) => (n > 0 ? `+${rp(n)}` : n < 0 ? `−${rp(-n)}` : rp(0));
+
 export const TYPE_LABEL: Record<TransactionType, string> = {
   SALE: "Penjualan",
   PURCHASE: "Pembelian",

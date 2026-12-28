@@ -1,16 +1,21 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
+import { useLiveQuery } from "dexie-react-hooks";
 import { Download } from "lucide-react";
 import { db } from "../lib/db";
 import { authedGet } from "../lib/api";
-import { rp, TYPE_LABEL, when } from "../lib/format";
+import { rp, signedRp, TYPE_LABEL, when } from "../lib/format";
+import { dayKey, monthPeriod, monthsWithEntries } from "../lib/history";
 import { useOnline } from "../lib/useOnline";
-import { Badge, Button, Card, CardTitle, Empty, Money, Skeleton, TotalLine } from "../components/ui";
+import { Button, Card, CardTitle, Empty, Money, Select, Skeleton, TotalLine } from "../components/ui";
 import { useToast } from "../components/Toast";
 
 interface Dashboard {
   cashBalance: number;
   activeDays: number;
   periodDays: number;
+  /** Set when the figures cover one calendar month. */
+  month?: string | null;
+  previous?: { from: string; to: string };
   activity: { day: string; transactions: number; sales: number }[];
   previousSales?: number;
   cashByType?: { type: string; net: number }[];
@@ -35,7 +40,21 @@ const CASH_LABEL: Record<string, string> = {
 };
 const weekday = new Intl.DateTimeFormat("id-ID", { weekday: "short", timeZone: "UTC" });
 const fullDay = new Intl.DateTimeFormat("id-ID", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" });
-const thisMonth = () => new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 7);
+const monthName = new Intl.DateTimeFormat("id-ID", { month: "long", year: "numeric", timeZone: "UTC" });
+const thisMonth = () => dayKey(new Date()).slice(0, 7);
+
+/** "14" and "30" are the last days up to today, "2026-12" is a calendar month. */
+type PeriodKey = string;
+const isMonth = (p: PeriodKey) => p.includes("-");
+interface Snapshot { period: PeriodKey; data: Dashboard; at: string }
+
+/** What the sales are compared with: "14 hari sebelumnya", "November 2026", "1 sampai 16 November 2026". */
+function comparedWith(d: Dashboard): string {
+  if (!d.month || !d.previous) return `${d.periodDays} hari sebelumnya`;
+  const month = d.previous.from.slice(0, 7);
+  const name = monthName.format(new Date(d.previous.from));
+  return monthPeriod(month).to === d.previous.to ? name : `1 sampai ${Number(d.previous.to.slice(8))} ${name}`;
+}
 
 /** Axis labels: "1,5 jt", "500 rb". */
 function short(n: number): string {
@@ -51,34 +70,57 @@ function niceMax(v: number): number {
   return ([1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find((m) => m * p >= v) ?? 10) * p;
 }
 
+interface Issue { key: string; severe: boolean; title: string; detail: string }
+
+function IssueItem({ issue }: { issue: Issue }) {
+  return (
+    <li className="text-sm">
+      <p className={`font-medium ${issue.severe ? "text-alert" : "text-grain-ink"}`}>{issue.title}</p>
+      <p className="mt-0.5 leading-relaxed text-muted">{issue.detail}</p>
+    </li>
+  );
+}
+
 export function SummaryScreen() {
   const online = useOnline();
   const toast = useToast();
-  const [data, setData] = useState<Dashboard | null>(null);
-  const [fetchedAt, setFetchedAt] = useState<string | null>(null);
+  const [period, setPeriod] = useState<PeriodKey>("14");
+  const [shown, setShown] = useState<Snapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [month, setMonth] = useState(thisMonth());
   const [hover, setHover] = useState<number | null>(null);
+  const [allUrgent, setAllUrgent] = useState(false);
+  const recorded = useLiveQuery(() => monthsWithEntries(db), [], []);
+  const months = [...new Set([thisMonth(), ...recorded])].filter((m) => m <= thisMonth());
 
   useEffect(() => {
     let cancelled = false;
+    setError(null);
     (async () => {
-      const cached = await db.getMeta<{ data: Dashboard; at: string }>("dashboardCache");
-      if (cached && !cancelled) { setData(cached.data); setFetchedAt(cached.at); }
+      const cached = (await db.getMeta<Record<PeriodKey, Snapshot>>("dashboards"))?.[period];
+      if (cached && !cancelled) setShown(cached);
       if (!online) return;
       try {
-        const res = await authedGet("/reports/dashboard?days=14");
-        if (!res.ok) throw new Error(`Server menjawab ${res.status}`);
-        const fresh = (await res.json()) as Dashboard;
-        const at = new Date().toISOString();
-        await db.setMeta("dashboardCache", { data: fresh, at });
-        if (!cancelled) { setData(fresh); setFetchedAt(at); setError(null); }
+        const res = await authedGet(`/reports/dashboard?${isMonth(period) ? `month=${period}` : `days=${period}`}`);
+        if (!res.ok) throw new Error(`Ringkasan gagal dimuat (kode ${res.status}). Coba lagi sebentar.`);
+        const data = (await res.json()) as Dashboard;
+        // An older server ignores the month and answers with 14 days. Better no figures than the wrong ones.
+        if (isMonth(period) && data.month !== period) throw new Error("Server belum mendukung ringkasan per bulan");
+        const fresh: Snapshot = { period, data, at: new Date().toISOString() };
+        await db.setMeta("dashboards", { ...(await db.getMeta<Record<PeriodKey, Snapshot>>("dashboards")), [period]: fresh });
+        if (!cancelled) setShown(fresh);
       } catch (e) {
         if (!cancelled) setError((e as Error).message);
       }
     })();
     return () => { cancelled = true; };
-  }, [online]);
+  }, [online, period]);
+
+  const choose = (p: PeriodKey) => {
+    setPeriod(p);
+    setHover(null);
+    if (isMonth(p)) setMonth(p);
+  };
 
   async function download() {
     const res = await authedGet(`/reports/monthly.csv?month=${month}`);
@@ -90,7 +132,7 @@ export function SummaryScreen() {
     toast(`Laporan ${month} diunduh`);
   }
 
-  if (!data) {
+  if (!shown) {
     if (error || !online) return <Empty>{error ?? "Ringkasan perlu internet untuk dibuka pertama kali."}</Empty>;
     return (
       <div className="space-y-6" aria-busy>
@@ -99,6 +141,14 @@ export function SummaryScreen() {
       </div>
     );
   }
+
+  // Until the chosen period arrives the previous one stays, dimmed; its headings still name its own dates.
+  const { data, at: fetchedAt } = shown;
+  const stale = shown.period !== period;
+  const missing = stale && (!online || !!error);
+  const range = data.month ? monthName.format(new Date(`${data.month}-01`)) : `${data.periodDays} hari terakhir`;
+  const runsToday = data.activity.at(-1)?.day === dayKey(new Date());
+  const dense = data.activity.length > 16;
 
   const totalSales = data.activity.reduce((s, d) => s + Math.max(0, d.sales), 0);
   const top = niceMax(Math.max(...data.activity.map((d) => d.sales)));
@@ -111,80 +161,109 @@ export function SummaryScreen() {
   const late = data.anomalies.lateEntries ?? [];
   const rejected = data.anomalies.rejectedEntries ?? [];
 
-  type Issue = { key: string; severe: boolean; title: string; detail: string };
   const issues: Issue[] = [
-    ...rejected.map((r) => ({ key: `r${r.id}`, severe: true, title: `Ditolak server${r.total ? `, ${rp(r.total)}` : ""}`, detail: `Dicatat ${r.createdBy}: ${r.reason}. Belum masuk buku; cek perangkat pencatat.` })),
+    ...rejected.map((r) => ({ key: `r${r.id}`, severe: true, title: `Ditolak server${r.total ? `, ${rp(r.total)}` : ""}`, detail: `Dicatat ${r.createdBy}: ${r.reason}. Belum ikut dihitung. Buka Riwayat di perangkat pencatat untuk mengirim ulang.` })),
     ...data.anomalies.negativeStock.map((p) => ({ key: `s${p.id}`, severe: true, title: `Stok ${p.name} minus ${Math.abs(p.stock)}`, detail: "Biasanya dua perangkat menjual stok terakhir saat offline. Hitung barangnya, lalu isi di Catat: Stok opname." })),
-    ...(data.anomalies.staleCounts ?? []).map((p) => ({ key: `c${p.id}`, severe: false, title: `Stok ${p.name} perlu dihitung ulang`, detail: `Ada catatan ${Math.abs(p.qty)} ${p.unit} dari sebelum stok opname yang baru terkirim sesudahnya, jadi stok di buku bisa meleset. Isi lagi di Catat: Stok opname.` })),
-    ...data.anomalies.negativeSavings.map((m) => ({ key: `m${m.id}`, severe: true, title: `Simpanan ${m.name} (${m.memberNo}) minus`, detail: `Saldo ${rp(m.balance)}. Periksa penarikan terakhir anggota ini.` })),
-    ...late.map((t) => ({ key: `l${t.id}`, severe: false, title: `Masuk terlambat, ${t.total ? rp(t.total) : (TYPE_LABEL[t.type as keyof typeof TYPE_LABEL] ?? t.type).toLowerCase()}`, detail: `Dicatat ${t.createdBy} untuk ${when(t.occurredAt)}, baru diterima ${when(t.receivedAt)}. Wajar setelah lama offline; pastikan bukan perubahan buku lama.` })),
+    ...(data.anomalies.staleCounts ?? []).map((p) => ({ key: `c${p.id}`, severe: false, title: `Stok ${p.name} perlu dihitung ulang`, detail: `Ada catatan ${Math.abs(p.qty)} ${p.unit} dari sebelum stok opname yang baru terkirim sesudahnya, jadi stok yang tercatat bisa meleset. Isi lagi di Catat: Stok opname.` })),
+    ...data.anomalies.negativeSavings.map((m) => ({ key: `m${m.id}`, severe: true, title: `Simpanan ${m.name} (${m.memberNo}) minus`, detail: `Saldo ${signedRp(m.balance)}. Periksa penarikan terakhir anggota ini.` })),
+    ...late.map((t) => ({ key: `l${t.id}`, severe: false, title: `Terlambat terkirim, ${t.total ? rp(t.total) : (TYPE_LABEL[t.type as keyof typeof TYPE_LABEL] ?? t.type).toLowerCase()}`, detail: `Dicatat ${t.createdBy} untuk ${when(t.occurredAt)}, baru diterima ${when(t.receivedAt)}. Wajar kalau perangkatnya lama tanpa sinyal. Kalau tidak, tanyakan ke pencatatnya.` })),
   ];
 
-  const figures: { label: string; value: ReactNode; note?: ReactNode; alert?: boolean }[] = [
-    { label: "Saldo kas", value: rp(data.cashBalance), note: "Seluruh buku sampai hari ini", alert: data.cashBalance < 0 },
-    {
-      label: `Penjualan ${data.periodDays} hari`,
-      value: rp(totalSales),
-      note: change === null ? "Belum ada pembanding" : (
-        <span className={change >= 0 ? "text-ok" : "text-alert"}>
-          {change >= 0 ? "Naik" : "Turun"} {Math.abs(change)}% <span className="text-muted">dari {data.periodDays} hari sebelumnya</span>
-        </span>
-      ),
-    },
-    { label: "Rata-rata per hari buka", value: rp(activeAvg), note: <>Buka {data.activeDays} dari {data.periodDays} hari</> },
-    { label: "Perlu diperiksa", value: issues.length, note: issues.length ? "Lihat daftar di kanan" : "Tidak ada yang janggal", alert: issues.length > 0 },
-  ];
+  const urgent = issues.filter((i) => i.severe);
+  const mild = issues.filter((i) => !i.severe);
 
-  const h = hover !== null ? data.activity[hover] : null;
+  const h = hover !== null ? data.activity[hover] ?? null : null;
 
   return (
-    <div className="space-y-6">
-      {(!online || error) && fetchedAt && (
+    <div className="space-y-10">
+      {(!online || error) && !stale && (
         <p className="rounded-lg bg-grain-soft px-3 py-2 text-sm text-grain-ink">
           Menampilkan data per {when(fetchedAt)}{!online ? ", karena sedang offline" : ""}. Angka diperbarui begitu tersambung.
         </p>
       )}
 
-      <Card flush className="grid grid-cols-2 xl:grid-cols-4">
-        {figures.map((f, i) => (
-          <div key={f.label} className={`min-w-0 px-5 py-4 ${i % 2 === 1 ? "border-l border-line" : ""} ${i >= 2 ? "border-t border-line xl:border-t-0" : ""} ${i === 2 ? "xl:border-l" : ""}`}>
-            <p className="text-sm text-muted">{f.label}</p>
-            <p className={`mt-1 text-xl font-bold leading-tight tracking-tight tabular-nums sm:text-[28px] ${f.alert ? "text-alert" : ""}`}>{f.value}</p>
-            {f.note && <p className="mt-1 text-xs text-muted">{f.note}</p>}
-          </div>
-        ))}
-      </Card>
+      {urgent.length > 0 && (
+        <section className="border-t-2 border-alert bg-alert-soft/50 p-5">
+          <CardTitle aside={`${urgent.length} hal`}>Perlu diperiksa sekarang</CardTitle>
+          <ul className="grid grid-cols-1 gap-x-10 gap-y-4 lg:grid-cols-2">
+            {(allUrgent ? urgent : urgent.slice(0, 4)).map((i) => <IssueItem key={i.key} issue={i} />)}
+          </ul>
+          {urgent.length > 4 && !allUrgent && <Button variant="secondary" className="mt-5" onClick={() => setAllUrgent(true)}>Tampilkan {urgent.length - 4} lainnya</Button>}
+        </section>
+      )}
 
-      <div className="grid gap-6 lg:grid-cols-12">
-        <Card className="lg:col-span-8">
-          <CardTitle aside={data.lastSyncedAt ? `Transaksi terakhir masuk ${when(data.lastSyncedAt)}` : undefined}>Penjualan harian</CardTitle>
-          <p className="-mt-1 h-5 text-sm text-muted" aria-live="polite">
-            {h ? <><span className="font-semibold text-ink">{fullDay.format(new Date(h.day))}</span>: {rp(h.sales)} dari {h.transactions} transaksi</> : "Arahkan kursor ke batang untuk melihat rinciannya."}
+      <div className="space-y-5">
+      <label className="block w-full sm:w-64">
+        <span className="mb-1.5 block text-sm">Periode</span>
+        <Select value={period} onChange={(e) => choose(e.target.value)}>
+          <option value="14">14 hari terakhir</option>
+          <option value="30">30 hari terakhir</option>
+          <optgroup label="Per bulan">
+            {months.map((m) => <option key={m} value={m}>{monthName.format(new Date(`${m}-01`))}</option>)}
+          </optgroup>
+        </Select>
+      </label>
+      {missing ? <Empty>{error ?? "Periode ini belum pernah dibuka di perangkat ini. Sambungkan ke internet untuk melihatnya."}</Empty> : (
+      <div className={`grid grid-cols-1 gap-x-12 gap-y-8 transition-opacity lg:grid-cols-12 ${stale ? "opacity-50" : ""}`} aria-busy={stale}>
+        <Card className="lg:col-span-5">
+          <h2 className="text-base font-semibold">Saldo kas</h2>
+          <p className={`mt-1 text-[34px] font-normal leading-tight tracking-[-0.015em] sm:text-[42px] ${data.cashBalance < 0 ? "text-alert" : ""}`}>{rp(data.cashBalance)}</p>
+          <p className="mt-1 text-sm text-muted">Uang yang seharusnya ada di kas sekarang</p>
+          <p className="mt-7 text-sm font-medium">Uang masuk dan keluar, {range}</p>
+          {cashFlow.length === 0 ? (
+            <p className="mt-2 text-sm text-muted">Belum ada uang masuk atau keluar.</p>
+          ) : (
+            <>
+              <ul className="mt-1 text-sm">
+                {cashFlow.map((r) => (
+                  <li key={r.type} className="flex items-baseline justify-between gap-3 py-2">
+                    <span>{CASH_LABEL[r.type] ?? r.type}</span>
+                    <Money className={r.net < 0 ? "" : "text-ok"}>{signedRp(r.net)}</Money>
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-2">
+                <TotalLine label={cashNet >= 0 ? "Kas bertambah" : "Kas berkurang"} size="md">{rp(Math.abs(cashNet))}</TotalLine>
+              </div>
+            </>
+          )}
+        </Card>
+
+        <Card className="flex flex-col lg:col-span-7">
+          <h2 className="text-base font-semibold">Penjualan {range}</h2>
+          <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-6">
+            <p className="text-[34px] font-normal leading-tight tracking-[-0.015em] sm:text-[42px]">{rp(totalSales)}</p>
+            <p className="text-sm text-muted">
+              {change === null ? "Belum ada pembanding" : <><span className={change >= 0 ? "text-ok" : "text-alert"}>{change >= 0 ? "Naik" : "Turun"} {Math.abs(change)}%</span> dari {comparedWith(data)}</>}
+            </p>
+          </div>
+          <p className="mt-2 text-sm text-muted" aria-live="polite">
+            {h ? <><span className="text-ink">{fullDay.format(new Date(h.day))}</span>: {rp(h.sales)} dari {h.transactions} transaksi</>
+              : <>Buka {data.activeDays} dari {data.periodDays} hari, rata-rata {rp(activeAvg)} per hari buka</>}
           </p>
-          <div className="relative mt-4 h-56 pl-12">
+          <div className="relative mt-8 h-52 pl-15 lg:h-auto lg:min-h-52 lg:flex-1">
             {[1, 0.5, 0].map((f) => (
-              <div key={f} className="absolute inset-x-0 flex items-center" style={{ bottom: `${f * 100}%` }}>
-                <span className="w-12 pr-2 text-right text-[11px] text-muted tabular-nums">{f ? short(top * f) : "0"}</span>
-                <span className={`flex-1 border-t ${f ? "border-dashed border-line" : "border-ink/30"}`} />
+              <div key={f} className="absolute inset-x-0 flex translate-y-1/2 items-center" style={{ bottom: `${f * 100}%` }}>
+                <span className="w-15 pr-2 text-right text-xs text-muted tabular-nums">{f ? short(top * f) : "0"}</span>
+                <span className={`flex-1 border-t ${f ? "border-line" : "border-ink/25"}`} />
               </div>
             ))}
             {activeAvg > 0 && (
-              <div className="pointer-events-none absolute inset-x-0 left-12 flex items-center" style={{ bottom: `${(activeAvg / top) * 100}%` }}>
-                <span className="flex-1 border-t border-grain/70" />
-                <span className="ml-1 rounded bg-grain-soft px-1 text-[10px] font-semibold text-grain-ink">rata-rata</span>
+              <div className="pointer-events-none absolute inset-x-0 left-15 flex translate-y-1/2 items-center" style={{ bottom: `${(activeAvg / top) * 100}%` }}>
+                <span className="flex-1 border-t border-dashed border-ink/40" />
               </div>
             )}
-            <ol className="relative flex h-full items-end gap-1.5" aria-label="Grafik penjualan harian" onMouseLeave={() => setHover(null)}>
+            <ol className={`relative flex h-full items-end ${dense ? "gap-0.5 sm:gap-1" : "gap-1.5"}`} aria-label="Grafik penjualan harian" onMouseLeave={() => setHover(null)}>
               {data.activity.map((d, i) => {
-                const today = i === data.activity.length - 1;
+                const today = runsToday && i === data.activity.length - 1;
                 return (
                   <li
                     key={d.day} className="flex h-full flex-1 cursor-default items-end"
-                    onMouseEnter={() => setHover(i)}
+                    onMouseEnter={() => setHover(i)} onClick={() => setHover(i)}
                     aria-label={`${fullDay.format(new Date(d.day))}: ${rp(d.sales)}`}
                   >
                     <div
-                      className={`w-full rounded-t-[3px] transition-colors ${d.sales > 0 ? (hover === i || (hover === null && today) ? "bg-brand-dark" : "bg-brand/80") : d.transactions > 0 ? "bg-grain/50" : ""}`}
+                      className={`w-full mx-auto max-w-7 transition-colors ${d.sales > 0 ? (hover === i || (hover === null && today) ? "bg-brand-dark" : "bg-brand") : d.transactions > 0 ? "bg-ink/20" : ""}`}
                       style={{ height: `${d.sales > 0 ? Math.max(2, (d.sales / top) * 100) : d.transactions > 0 ? 2 : 0}%` }}
                     />
                   </li>
@@ -192,116 +271,84 @@ export function SummaryScreen() {
               })}
             </ol>
           </div>
-          <ol className="mt-2 flex gap-1.5 pl-12" aria-hidden>
+          <ol className={`mt-2 flex pl-15 ${dense ? "gap-0.5 sm:gap-1" : "gap-1.5"}`} aria-hidden>
             {data.activity.map((d, i) => (
-              <li key={d.day} className={`flex-1 text-center text-[10px] leading-tight tabular-nums ${i === data.activity.length - 1 ? "font-bold text-ink" : "text-muted"}`}>
-                {weekday.format(new Date(d.day)).slice(0, 3)}<br />{d.day.slice(8)}
+              <li key={d.day} className={`min-w-0 flex-1 text-center text-[13px] leading-tight ${runsToday && i === data.activity.length - 1 ? "font-medium text-ink" : "text-muted"}`}>
+                {/* A month has no room for every date, so label every fifth. */}
+                {dense
+                  ? <span className="inline-block w-0 whitespace-nowrap"><span className="inline-block -translate-x-1/2">{Number(d.day.slice(8)) === 1 || Number(d.day.slice(8)) % 5 === 0 ? Number(d.day.slice(8)) : ""}</span></span>
+                  : <><span className="hidden sm:block">{weekday.format(new Date(d.day)).slice(0, 3)}</span>{d.day.slice(8)}</>}
               </li>
             ))}
           </ol>
+          <p className="mt-4 flex items-start gap-2 text-xs text-muted">
+            <span className="mt-2.5 w-6 shrink-0 border-t border-dashed border-ink/50" aria-hidden />Rata-rata per hari buka. Sentuh batang untuk melihat angka hariannya.
+          </p>
         </Card>
+      </div>
+      )}
+      </div>
 
-        <Card className="lg:col-span-4">
-          <CardTitle aside={issues.length > 0 ? `${issues.length} hal` : undefined}>Perlu diperiksa</CardTitle>
-          {issues.length === 0 ? (
-            <p className="text-sm text-muted">Tidak ada stok atau simpanan minus, catatan yang masuk terlambat, atau transaksi yang ditolak.</p>
+      <div className={`grid grid-cols-1 gap-10 ${urgent.length > 0 && mild.length === 0 ? "lg:grid-cols-2" : "lg:grid-cols-3"}`}>
+        {(mild.length > 0 || urgent.length === 0) && (
+          <section className="border-t-2 border-ink pt-4">
+            <CardTitle aside={mild.length > 0 ? `${mild.length} hal` : undefined}>{urgent.length > 0 ? "Perlu dilihat juga" : "Perlu diperiksa"}</CardTitle>
+            {mild.length === 0 ? (
+              <p className="text-sm text-muted">Tidak ada stok atau simpanan minus, catatan yang masuk terlambat, atau transaksi yang ditolak.</p>
+            ) : (
+              <ul className="space-y-4">{mild.map((i) => <IssueItem key={i.key} issue={i} />)}</ul>
+            )}
+          </section>
+        )}
+
+        <section className="border-t-2 border-ink pt-4">
+          <CardTitle aside={data.lowStock.length ? `${data.lowStock.length} produk` : undefined}>Stok hampir habis</CardTitle>
+          {data.lowStock.length === 0 ? (
+            <p className="text-sm text-muted">Semua stok masih cukup.</p>
           ) : (
-            <ul className="space-y-4">
-              {issues.map((i) => (
-                <li key={i.key} className={`border-l-[3px] pl-3 text-sm ${i.severe ? "border-alert" : "border-grain"}`}>
-                  <p className="font-semibold">{i.title}</p>
-                  <p className="mt-0.5 text-xs leading-relaxed text-muted">{i.detail}</p>
+            <ul className="divide-y divide-line border-b border-line text-sm">
+              {data.lowStock.map((p) => (
+                <li key={p.id} className="flex items-baseline justify-between gap-3 py-2.5">
+                  <span className="truncate">{p.name}</span>
+                  <Money className={`shrink-0 font-medium ${p.stock <= 0 ? "text-alert" : "text-grain-ink"}`}>
+                    sisa {p.stock} {p.unit}
+                  </Money>
                 </li>
               ))}
             </ul>
           )}
-        </Card>
-      </div>
+        </section>
 
-      <div className="grid gap-6 lg:grid-cols-3">
-        <Card>
-          <CardTitle aside={`${data.periodDays} hari`}>Arus kas</CardTitle>
-          {cashFlow.length === 0 ? (
-            <p className="text-sm text-muted">Belum ada uang masuk atau keluar.</p>
-          ) : (
-            <>
-              <ul className="space-y-1.5 text-sm">
-                {cashFlow.map((r) => (
-                  <li key={r.type} className="flex items-baseline justify-between gap-3">
-                    <span>{CASH_LABEL[r.type] ?? r.type}</span>
-                    <Money className={r.net < 0 ? "" : "text-ok"}>{r.net < 0 ? `(${rp(-r.net)})` : rp(r.net)}</Money>
-                  </li>
-                ))}
-              </ul>
-              <div className="mt-3">
-                <TotalLine label={cashNet >= 0 ? "Kas bertambah" : "Kas berkurang"} size="md">{rp(Math.abs(cashNet))}</TotalLine>
-              </div>
-              <p className="mt-3 text-xs text-muted">Angka dalam kurung adalah uang keluar.</p>
-            </>
-          )}
-        </Card>
-
-        <Card>
-          <CardTitle aside="jumlah terjual">Paling laku</CardTitle>
+        <section className="border-t-2 border-ink pt-4">
+          <CardTitle aside={range}>Paling laku</CardTitle>
           {best.length === 0 ? (
-            <p className="text-sm text-muted">Belum ada penjualan dalam {data.periodDays} hari terakhir.</p>
+            <p className="text-sm text-muted">Belum ada penjualan di periode ini.</p>
           ) : (
-            <ol className="space-y-3 text-sm">
+            <ol className="divide-y divide-line border-b border-line text-sm">
               {best.map((p) => (
-                <li key={p.id}>
-                  <div className="flex items-baseline justify-between gap-3">
-                    <span className="truncate">{p.name}</span>
-                    <span className="font-semibold tabular-nums">{p.qty} <span className="font-normal text-muted">{p.unit}</span></span>
-                  </div>
-                  <div className="mt-1 h-1.5 rounded-full bg-ink/[0.06]">
-                    <div className="h-full rounded-full bg-brand" style={{ width: `${(p.qty / best[0]!.qty) * 100}%` }} />
-                  </div>
+                <li key={p.id} className="flex items-baseline justify-between gap-3 py-2.5">
+                  <span className="truncate">{p.name}</span>
+                  <Money className="shrink-0 font-medium">{p.qty} <span className="font-normal text-muted">{p.unit}</span></Money>
                 </li>
               ))}
             </ol>
           )}
-        </Card>
-
-        <Card flush>
-          <div className="px-5 pt-5"><CardTitle aside={data.lowStock.length ? `${data.lowStock.length} produk` : undefined}>Stok menipis</CardTitle></div>
-          {data.lowStock.length === 0 ? (
-            <p className="px-5 pb-5 text-sm text-muted">Semua stok di atas batas minimum.</p>
-          ) : (
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-y border-line text-xs text-muted">
-                  <th className="px-5 py-2 text-left font-medium">Produk</th>
-                  <th className="px-5 py-2 text-right font-medium">Sisa</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {data.lowStock.map((p) => (
-                  <tr key={p.id}>
-                    <td className="px-5 py-2.5">{p.name}<span className="block text-xs text-muted">Batas {p.lowStockAt} {p.unit}</span></td>
-                    <td className="px-5 py-2.5 text-right">
-                      {p.stock <= 0 ? <Badge tone="bad">{p.stock} {p.unit}</Badge> : <Money className="font-semibold text-grain-ink">{p.stock} {p.unit}</Money>}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </Card>
+        </section>
       </div>
 
-      <Card className="flex flex-wrap items-end justify-between gap-4">
+      <section className="flex flex-wrap items-end justify-between gap-4 border-t-2 border-ink pt-4">
         <div className="max-w-md">
-          <h2 className="text-[15px] font-semibold">Laporan bulanan</h2>
-          <p className="mt-1 text-sm text-muted">Semua transaksi sebulan dan ringkasan per akun, dalam satu file CSV yang terbuka di Excel. Untuk rapat anggota dan arsip.</p>
+          <h2 className="text-base font-semibold">Laporan bulanan</h2>
+          <p className="mt-1 text-sm text-muted">Semua transaksi sebulan dan ringkasan per akun, dalam satu file yang bisa dibuka di Excel. Untuk rapat anggota dan arsip.</p>
         </div>
         <div className="flex flex-wrap items-end gap-3">
           <label>
-            <span className="mb-1.5 block text-sm font-medium">Bulan</span>
-            <input type="month" value={month} onChange={(e) => setMonth(e.target.value)} className="min-h-10 rounded-lg border border-line bg-white px-3 outline-none focus:border-brand focus:ring-3 focus:ring-brand/15" />
+            <span className="mb-1.5 block text-sm">Bulan</span>
+            <input type="month" value={month} onChange={(e) => setMonth(e.target.value)} className="min-h-11 rounded-lg border border-ink/30 bg-white px-3 outline-none focus:border-brand focus:ring-3 focus:ring-brand/15" />
           </label>
-          <Button onClick={download} disabled={!online}><Download size={15} />Unduh CSV</Button>
+          <Button variant="secondary" onClick={download} disabled={!online}><Download size={15} />Unduh laporan</Button>
         </div>
-      </Card>
+      </section>
     </div>
   );
 }

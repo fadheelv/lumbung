@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
-import { Plus } from "lucide-react";
+import { Plus, Search } from "lucide-react";
 import type { MemberDto, ProductDto } from "@lumbung/shared";
 import { db } from "../lib/db";
 import { authedGet, catalog } from "../lib/api";
 import { parseRupiah, rp } from "../lib/format";
 import { useOnline } from "../lib/useOnline";
-import { Badge, Button, Empty, Field, Input, Money, Segmented } from "../components/ui";
+import { Badge, Button, Empty, Field, Input, Money, Tabs } from "../components/ui";
 import { FormDialog } from "../components/Dialog";
 import { useToast } from "../components/Toast";
 
@@ -17,15 +17,15 @@ const MAX_PRICE = 1_000_000_000;
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 const activeFirst = <T extends { active: boolean }>(rows: T[]) => [...rows].sort((a, b) => Number(b.active) - Number(a.active));
 
-const PRODUCT_COLS = "lg:grid-cols-[minmax(0,1fr)_9rem_9rem_7rem_5rem]";
+const PRODUCT_COLS = "lg:grid-cols-[minmax(0,1fr)_9rem_10rem_10rem_5rem]";
 const MEMBER_COLS = "lg:grid-cols-[7rem_minmax(0,1fr)_10rem_5rem]";
 
 /** The lists every other screen picks from. Editing needs a connection; reading does not. */
-export function CatalogScreen() {
+export function CatalogScreen({ add: adding }: { add?: Kind }) {
   const online = useOnline();
-  const [kind, setKind] = useState<Kind>("products");
+  const [kind, setKind] = useState<Kind>(adding ?? "products");
   const [query, setQuery] = useState("");
-  const [editing, setEditing] = useState<Editing | null>(null);
+  const [editing, setEditing] = useState<Editing | null>(adding ? { kind: adding, row: null } : null);
   const products = useLiveQuery(() => db.products.orderBy("name").toArray(), []);
   const members = useLiveQuery(() => db.members.orderBy("memberNo").toArray(), []);
   const balances = useBalances(kind === "members" && online, members);
@@ -39,7 +39,7 @@ export function CatalogScreen() {
   const shown = isProducts ? shownProducts.length : shownMembers.length;
   const noun = isProducts ? "produk" : "anggota";
   const add = () => setEditing({ kind, row: null });
-  const editClass = "-mr-2 min-h-9 rounded-md px-2 text-sm font-semibold text-brand lg:min-h-7 lg:text-xs hover:bg-brand-soft disabled:text-muted/60 disabled:hover:bg-transparent";
+  const editClass = "min-h-9 rounded-md px-2 text-sm font-medium text-brand hover:bg-brand-soft disabled:text-muted/60 disabled:hover:bg-transparent";
 
   return (
     <div className="space-y-4">
@@ -48,15 +48,19 @@ export function CatalogScreen() {
           Sedang offline. Daftar tetap bisa dilihat, tapi menambah dan mengubah data butuh sinyal.
         </p>
       )}
-      <div className="flex flex-wrap items-center gap-3">
-        <Segmented
-          label="Jenis data" value={kind} onChange={(k) => { setKind(k); setQuery(""); }}
-          options={[{ value: "products", label: "Produk", count: products.length }, { value: "members", label: "Anggota", count: members.length }]}
-        />
-        <div className="order-last w-full sm:order-none sm:ml-auto sm:w-64">
-          <Input type="search" value={query} onChange={(e) => setQuery(e.target.value)} aria-label={`Cari ${noun}`} placeholder={isProducts ? "Cari nama produk" : "Cari nama atau nomor"} />
+      <Tabs
+        label="Jenis data" value={kind} onChange={(k) => { setKind(k); setQuery(""); }}
+        options={[{ value: "products", label: "Produk", count: products.length }, { value: "members", label: "Anggota", count: members.length }]}
+      />
+      <div className="flex items-center justify-between gap-3 pt-1">
+        <div className="relative w-full sm:w-72">
+          <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" aria-hidden />
+          <input
+            type="search" value={query} onChange={(e) => setQuery(e.target.value)} aria-label={`Cari ${noun}`} placeholder={isProducts ? "Cari nama produk" : "Cari nama atau nomor"}
+            className="min-h-11 w-full rounded-lg border border-ink/30 bg-white pl-9 pr-3 text-sm outline-none transition-colors placeholder:text-muted focus:border-brand focus:bg-white focus:ring-3 focus:ring-brand/15"
+          />
         </div>
-        <Button onClick={add} disabled={!online} aria-label={`Tambah ${noun}`} className="ml-auto sm:ml-0"><Plus size={16} aria-hidden />Tambah<span className="-ml-1 hidden sm:inline">{noun}</span></Button>
+        <Button onClick={add} disabled={!online} aria-label={`Tambah ${noun}`} className="shrink-0"><Plus size={16} aria-hidden />Tambah<span className="-ml-1 hidden sm:inline">{noun}</span></Button>
       </div>
 
       {total === 0 ? (
@@ -68,20 +72,20 @@ export function CatalogScreen() {
       ) : shown === 0 ? (
         <Empty>Tidak ada {noun} yang cocok dengan "{query.trim()}".</Empty>
       ) : (
-        <div className="overflow-hidden rounded-xl border border-line bg-white">
+        <div className="border-b border-line">
           {isProducts ? (
             <>
-              <div className={`hidden gap-4 border-b border-line px-5 py-2.5 text-xs font-medium text-muted lg:grid ${PRODUCT_COLS}`}>
-                <span>Produk</span><span className="text-right">Harga jual</span><span className="text-right">Stok</span><span className="text-right">Batas menipis</span><span />
+              <div className={`hidden gap-4 border-b border-t-2 border-b-line border-t-ink py-2.5 text-xs text-muted lg:grid ${PRODUCT_COLS}`}>
+                <span>Produk</span><span className="text-right">Harga jual</span><span className="text-right">Stok</span><span className="text-right">Batas hampir habis</span><span />
               </div>
               <ul className="divide-y divide-line">
                 {shownProducts.map((p) => {
                   const low = p.active && p.stock !== undefined && p.stock <= (p.lowStockAt ?? 5);
                   return (
-                    <li key={p.id} className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 px-5 py-3 text-sm hover:bg-paper/50 ${PRODUCT_COLS}`}>
+                    <li key={p.id} className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 py-3.5 text-sm hover:bg-paper ${PRODUCT_COLS}`}>
                       <span className={`font-medium break-words ${p.active ? "" : "text-muted"}`}>{p.name} {!p.active && <Badge tone="plain">Nonaktif</Badge>}</span>
-                      <Money className="text-right font-semibold">{rp(p.salePrice)}<span className="font-normal text-muted lg:hidden"> / {p.unit}</span></Money>
-                      <span className={`tabular-nums lg:text-right ${low ? "font-semibold text-grain-ink" : ""}`}>
+                      <Money className="text-right font-medium">{rp(p.salePrice)}<span className="font-normal text-muted lg:hidden"> / {p.unit}</span></Money>
+                      <span className={`tabular-nums lg:text-right ${low ? "font-medium text-grain-ink" : ""}`}>
                         <span className="text-muted lg:hidden">Stok </span>{p.stock ?? "?"} {p.unit}
                       </span>
                       <span className="hidden text-right text-muted tabular-nums lg:block">{p.lowStockAt ?? "?"}</span>
@@ -93,17 +97,17 @@ export function CatalogScreen() {
             </>
           ) : (
             <>
-              <div className={`hidden gap-4 border-b border-line px-5 py-2.5 text-xs font-medium text-muted lg:grid ${MEMBER_COLS}`}>
+              <div className={`hidden gap-4 border-b border-t-2 border-b-line border-t-ink py-2.5 text-xs text-muted lg:grid ${MEMBER_COLS}`}>
                 <span>Nomor</span><span>Nama</span><span className="text-right">Saldo simpanan</span><span />
               </div>
               <ul className="divide-y divide-line">
                 {shownMembers.map((m) => {
                   const balance = balances?.get(m.id);
                   return (
-                    <li key={m.id} className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 px-5 py-3 text-sm hover:bg-paper/50 ${MEMBER_COLS}`}>
+                    <li key={m.id} className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 py-3.5 text-sm hover:bg-paper ${MEMBER_COLS}`}>
                       <span className="order-3 text-muted tabular-nums lg:order-none">{m.memberNo}</span>
                       <span className={`order-1 font-medium break-words lg:order-none ${m.active ? "" : "text-muted"}`}>{m.name} {!m.active && <Badge tone="plain">Nonaktif</Badge>}</span>
-                      <Money className={`order-2 text-right font-semibold lg:order-none ${balance !== undefined && balance < 0 ? "text-alert" : ""}`}>{balance === undefined ? "" : rp(balance)}</Money>
+                      <Money className={`order-2 text-right font-medium lg:order-none ${balance !== undefined && balance < 0 ? "text-alert" : ""}`}>{balance === undefined ? "" : rp(balance)}</Money>
                       <span className="order-4 text-right lg:order-none"><button className={editClass} disabled={!online} aria-label={`Ubah ${m.name}`} onClick={() => setEditing({ kind: "members", row: m })}>Ubah</button></span>
                     </li>
                   );
@@ -142,7 +146,7 @@ function useBalances(enabled: boolean, members: MemberDto[] | undefined): Map<st
 function ActiveToggle({ active, onChange, hint }: { active: boolean; onChange: (v: boolean) => void; hint: string }) {
   return (
     <label className="flex items-start gap-2.5 border-t border-line pt-4">
-      <input type="checkbox" checked={active} onChange={(e) => onChange(e.target.checked)} className="mt-0.5 h-4 w-4 accent-brand" />
+      <input type="checkbox" checked={active} onChange={(e) => onChange(e.target.checked)} className="mt-0.5 h-5 w-5 accent-brand" />
       <span><span className="block text-sm font-medium">Aktif</span><span className="block text-xs text-muted">{hint}</span></span>
     </label>
   );
@@ -182,7 +186,7 @@ function ProductForm({ row, all, onClose }: { row: ProductDto | null; all: Produ
         </Field>
       </div>
       <datalist id="units">{[...new Set(all.map((p) => p.unit))].map((u) => <option key={u} value={u} />)}</datalist>
-      <Field label="Batas stok menipis" hint="Muncul di Ringkasan kalau sisa stok sampai angka ini.">
+      <Field label="Batas hampir habis" hint="Kalau sisa stok sampai angka ini, produknya muncul di Ringkasan.">
         <Input required inputMode="numeric" value={low} onChange={(e) => setLow(e.target.value.replace(/\D/g, ""))} className="tabular-nums" />
       </Field>
       {row && <ActiveToggle active={active} onChange={setActive} hint="Produk nonaktif hilang dari Kasir dan Catat. Riwayatnya tetap ada." />}

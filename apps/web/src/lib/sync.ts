@@ -166,6 +166,14 @@ export class SyncEngine {
     let cursor = (await this.db.getMeta<number>("cursor")) ?? 0;
     for (;;) {
       const page = SyncPullResponse.parse(await this.request(session, `/sync/pull?since=${cursor}&limit=200`));
+      if (page.details && !(await this.db.getMeta<boolean>("hasDetails"))) {
+        // Entries pulled before the server sent details have none, and the cursor is already past them. Read once from the start.
+        await this.db.transaction("rw", this.db.meta, async () => {
+          await this.db.setMeta("hasDetails", true);
+          await this.db.setMeta("cursor", 0);
+        });
+        if (cursor > 0) { cursor = 0; continue; }
+      }
       await this.db.transaction("rw", [this.db.transactions, this.db.products, this.db.members, this.db.meta], async () => {
         await this.db.transactions.bulkPut(page.transactions);
         // A pulled reversal marks the original as reversed, even if the original arrived in an earlier page.

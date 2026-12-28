@@ -1,4 +1,5 @@
 import { Catalog } from "./catalog";
+import { clearDrafts } from "./goods";
 import { SyncEngine } from "./sync";
 import { db, type Session } from "./db";
 
@@ -26,7 +27,7 @@ export async function login(username: string, password: string): Promise<Session
     // Different cooperative on the same phone: never mix their local data.
     const pending = await db.outbox.count();
     if (pending > 0) throw new Error("Masih ada transaksi koperasi lain yang belum terkirim di HP ini.");
-    await Promise.all([db.transactions.clear(), db.products.clear(), db.members.clear(), db.setMeta("cursor", 0)]);
+    await Promise.all([db.transactions.clear(), db.products.clear(), db.members.clear(), db.setMeta("cursor", 0), db.meta.bulkDelete(["lastSyncAt", "dashboards"])]);
   }
   await db.setMeta("session", session);
   await db.setMeta("authExpired", false);
@@ -35,6 +36,7 @@ export async function login(username: string, password: string): Promise<Session
 
 export async function logout(): Promise<void> {
   // Pending items stay in the outbox; they belong to the cooperative and are sent after the next login.
+  clearDrafts();
   await db.meta.delete("session");
 }
 

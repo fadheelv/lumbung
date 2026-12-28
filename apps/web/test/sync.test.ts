@@ -12,6 +12,8 @@ function fakeServer() {
   const discarded: string[] = [];
   let mode: "ok" | "offline" | "expired" = "ok";
   let pushCalls = 0;
+  let details = false;
+  const pulls: number[] = [];
   const fetchFn = (async (url: string, init?: RequestInit) => {
     if (mode === "offline") throw new TypeError("Failed to fetch");
     if (mode === "expired") return new Response("{}", { status: 401 });
@@ -39,13 +41,16 @@ function fakeServer() {
     const since = Number(u.searchParams.get("since"));
     const limit = Number(u.searchParams.get("limit"));
     const page = stored.filter((s) => s.seq > since).slice(0, limit);
+    pulls.push(since);
     return Response.json({
       cursor: page.at(-1)?.seq ?? since,
       hasMore: stored.filter((s) => s.seq > since).length > limit,
       transactions: page.map((s) => ({
         id: s.tx.id, serverSeq: s.seq, type: s.tx.type, occurredAt: s.tx.occurredAt, total: 15_000,
         createdBy: "Kasir", memberId: null, reversesId: s.tx.type === "REVERSAL" ? s.tx.reversesId : null, reversedById: null,
+        ...(details && s.tx.type === "SALE" ? { lines: s.tx.lines.map((l) => ({ productId: l.productId, qty: l.qty, price: l.unitPrice })) } : {}),
       })),
+      ...(details ? { details: true } : {}),
       products: [PRODUCT],
       members: [],
     });
@@ -54,6 +59,9 @@ function fakeServer() {
     fetchFn,
     stored,
     discarded,
+    /** The `since` of every pull so far. */
+    pulls,
+    sendDetails: () => { details = true; },
     get pushCalls() { return pushCalls; },
     setMode: (m: typeof mode) => { mode = m; },
   };
@@ -124,6 +132,27 @@ describe("offline-first sync", () => {
     await expect(engine.sync()).rejects.toThrow(/login lagi/);
     expect(await db.outbox.count()).toBe(1);
     expect(await db.getMeta("authExpired")).toBe(true);
+  });
+
+  it("reads the history once more when the server starts sending details, then carries on from the cursor", async () => {
+    const old = await engine.record(sale());
+    await engine.sync();
+    expect((await db.transactions.get(old.id))!.lines).toBeUndefined();
+
+    server.sendDetails();
+    await engine.sync();
+    expect((await db.transactions.get(old.id))!.lines).toEqual([{ productId: PRODUCT.id, qty: 1, price: 15_000 }]);
+    expect(await db.transactions.count()).toBe(1);
+
+    server.pulls.length = 0;
+    await engine.sync();
+    expect(server.pulls).toEqual([1]);
+  });
+
+  it("does not read twice on a new device", async () => {
+    server.sendDetails();
+    await engine.sync();
+    expect(server.pulls).toEqual([0]);
   });
 
   it("pulls in pages and remembers the server cursor", async () => {

@@ -98,9 +98,9 @@ importers:
 
   apps/web:
     dependencies:
-      '@fontsource-variable/public-sans':
-        specifier: ^5.3.1
-        version: 5.3.1
+      '@fontsource-variable/radio-canada':
+        specifier: ^6.0.1
+        version: 6.0.1
       '@lumbung/shared':
         specifier: workspace:*
         version: link:../../packages/shared
@@ -1423,8 +1423,8 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@fontsource-variable/public-sans@5.3.1':
-    resolution: {integrity: sha512-CqFfKAccDwwTjSB+8xcAyiCbOcd9V35/Jm/X01OjmAkzTX5+MO78vw09oNfX9qxYcdEf+/wTc0X0SjcEIkMXEQ==}
+  '@fontsource-variable/radio-canada@6.0.1':
+    resolution: {integrity: sha512-U2JbDqtDy0w/FcwI8zudygGeEUqpPkOXH6YymOzvIP+IrubfuAJIfDZ5T5J8yOdN4rqNHryuiQq+mdOlIU0ngw==}
 
   '@inquirer/ansi@1.0.2':
     resolution: {integrity: sha512-S8qNSZiYzFd0wAcyG5AXCvUHC5Sr7xpZ9wZ2py9XR88jUz8wooStVx5M6dRzczbBWjic9NP7+rY0Xi7qqK/aMQ==}
@@ -6454,7 +6454,7 @@ snapshots:
   '@esbuild/win32-x64@0.27.7':
     optional: true
 
-  '@fontsource-variable/public-sans@5.3.1': {}
+  '@fontsource-variable/radio-canada@6.0.1': {}
 
   '@inquirer/ansi@1.0.2': {}
 

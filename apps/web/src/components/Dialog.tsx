@@ -44,13 +44,13 @@ export function ReasonDialog({ open, title, body, confirmLabel, danger = true, o
     <dialog
       ref={ref}
       onCancel={(e) => { e.preventDefault(); onCancel(); }}
-      className="m-auto w-[min(28rem,calc(100vw-2rem))] rounded-xl border border-line bg-white p-0 text-ink shadow-[var(--shadow-float)]"
+      className="m-auto w-[min(32rem,calc(100vw-2rem))] rounded-xl border border-line bg-white p-0 text-ink shadow-[var(--shadow-float)]"
     >
-      <form onSubmit={submit} className="p-5">
-        <h2 className="text-lg font-bold tracking-tight">{title}</h2>
+      <form onSubmit={submit} className="p-6">
+        <h2 className="text-lg font-medium">{title}</h2>
         <div className="mt-1.5 text-sm text-muted">{body}</div>
         <label className="mt-4 block">
-          <span className="mb-1.5 block text-sm font-medium">Alasan</span>
+          <span className="mb-1.5 block text-sm">Alasan</span>
           <textarea
             autoFocus
             rows={3}
@@ -58,9 +58,9 @@ export function ReasonDialog({ open, title, body, confirmLabel, danger = true, o
             onChange={(e) => setReason(e.target.value)}
             maxLength={300}
             placeholder="Contoh: salah input jumlah, sudah dicatat ulang"
-            className="w-full resize-none rounded-lg border border-line px-3 py-2 text-[15px] outline-none focus:border-brand focus:ring-3 focus:ring-brand/15"
+            className="w-full resize-none rounded-lg border border-ink/30 px-3 py-2 text-base outline-none focus:border-brand focus:ring-3 focus:ring-brand/15"
           />
-          <span className="mt-1 block text-xs text-muted">Minimal 5 huruf. Alasan ini tersimpan permanen dan dibaca bendahara.</span>
+          <span className="mt-1 block text-xs text-muted">Minimal 5 huruf. Alasan ini tersimpan dan bisa dibaca pengurus.</span>
         </label>
         {error && <p role="alert" className="mt-3 rounded-lg bg-alert-soft px-3 py-2 text-sm text-alert">{error}</p>}
         <div className="mt-5 flex justify-end gap-2">
@@ -111,10 +111,10 @@ export function FormDialog({ title, body, submitLabel, valid, onCancel, onSubmit
       ref={ref}
       aria-label={title}
       onCancel={(e) => { e.preventDefault(); if (!busy) onCancel(); }}
-      className="m-auto w-[min(28rem,calc(100vw-2rem))] rounded-xl border border-line bg-white p-0 text-ink shadow-[var(--shadow-float)]"
+      className="m-auto w-[min(32rem,calc(100vw-2rem))] rounded-xl border border-line bg-white p-0 text-ink shadow-[var(--shadow-float)]"
     >
-      <form onSubmit={submit} className="p-5">
-        <h2 className="text-lg font-bold tracking-tight">{title}</h2>
+      <form onSubmit={submit} className="p-6">
+        <h2 className="text-lg font-medium">{title}</h2>
         {body && <p className="mt-1.5 text-sm text-muted">{body}</p>}
         <div className="mt-4 space-y-4">{children}</div>
         {error && <p role="alert" className="mt-4 rounded-lg bg-alert-soft px-3 py-2 text-sm text-alert">{error}</p>}
