@@ -7,7 +7,7 @@ import { isIP } from "node:net";
 import { AppModule } from "./app.module";
 import { loadEnv } from "./common/env";
 
-export async function createApp(opts: { logs?: boolean } = {}): Promise<NestExpressApplication> {
+export async function createApp(opts: { logs?: boolean; apiPrefix?: boolean } = {}): Promise<NestExpressApplication> {
   const env = loadEnv();
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     bodyParser: false,
@@ -25,8 +25,8 @@ export async function createApp(opts: { logs?: boolean } = {}): Promise<NestExpr
   app.use(helmet());
   app.enableCors({ origin: env.CORS_ORIGIN.split(",").map((s) => s.trim()) });
   app.useBodyParser("json", { limit: "1mb" });
+  if (env.WEB_DIR || opts.apiPrefix) app.setGlobalPrefix("api");
   if (env.WEB_DIR) {
-    app.setGlobalPrefix("api");
     app.useStaticAssets(env.WEB_DIR, {
       // Only files with a hash in their name may be kept. An old service worker would hold phones on an old version.
       setHeaders: (res, path) => res.setHeader("Cache-Control", /[\\/]assets[\\/]/.test(path) ? "public, max-age=31536000, immutable" : "no-cache"),
