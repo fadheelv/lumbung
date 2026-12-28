@@ -7,6 +7,8 @@ Village cooperatives (Kopdes Merah Putih) are expected to report daily operation
 many sit on unstable connections and are run by first-time administrators. Lumbung lets a cashier keep selling
 with no signal, syncs safely when the phone reconnects, and keeps a ledger that cannot be silently edited.
 
+**[Live demo](https://lumbung-jet.vercel.app)**: pick a role on the sign-in page. The data is fictional and starts over daily.
+
 > Status: MVP foundation. Not yet field-tested. Demo data is fictional.
 
 ## What it does
