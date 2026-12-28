@@ -1,0 +1,312 @@
+import { ConflictException, Inject, Injectable, Logger } from "@nestjs/common";
+import {
+  buildJournal,
+  buildStockMovements,
+  canCreateTransaction,
+  effectiveOccurredAt,
+  reverseJournal,
+  reverseStockMovements,
+  TransactionInput,
+  transactionTotal,
+  type JournalLine,
+  type StockMovement,
+  type SyncPullResponse,
+  type SyncPushResult,
+} from "@lumbung/shared";
+import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
+import { stableHash } from "../common/stable-hash";
+import type { AuthUser } from "../common/auth-user";
+import { DB, isUniqueViolation, type Db, type DbTx } from "../db/db";
+import {
+  auditLogs,
+  journalLines,
+  members,
+  products,
+  stockMovements,
+  transactions,
+  users,
+} from "../db/schema";
+
+/** A business-rule rejection. Retrying the same payload will not change the answer. */
+export class DomainError extends Error {}
+
+const MAX_TRANSACTION_TOTAL = 2_000_000_000;
+
+@Injectable()
+export class SyncService {
+  private readonly logger = new Logger(SyncService.name);
+
+  constructor(@Inject(DB) private readonly db: Db) {}
+
+  /**
+   * Each transaction is processed in its own DB transaction, so one bad item never blocks the rest
+   * of the device's queue. Sending the same batch again is always safe.
+   */
+  async push(user: AuthUser, deviceId: string, items: unknown[]): Promise<SyncPushResult[]> {
+    const results: SyncPushResult[] = [];
+    for (const raw of items) {
+      const parsed = TransactionInput.safeParse(raw);
+      const id = parsed.success ? parsed.data.id : String((raw as { id?: unknown })?.id ?? "");
+      if (!parsed.success) {
+        const error = parsed.error.issues[0]?.message ?? "Data tidak valid";
+        await this.logRejection(user, deviceId, id, raw, error);
+        results.push({ id, status: "rejected", permanent: true, error });
+        continue;
+      }
+      if (!canCreateTransaction(user.role, parsed.data.type)) {
+        const error = "Peran Anda tidak boleh membuat transaksi ini";
+        await this.logRejection(user, deviceId, id, raw, error);
+        results.push({ id, status: "rejected", permanent: true, error });
+        continue;
+      }
+      results.push(await this.pushOne(user, deviceId, parsed.data));
+    }
+    return results;
+  }
+
+  private async pushOne(user: AuthUser, deviceId: string, input: TransactionInput, attempt = 1): Promise<SyncPushResult> {
+    try {
+      return await this.db.transaction((tx) => this.record(tx, user, deviceId, input));
+    } catch (err) {
+      if (err instanceof DomainError) {
+        await this.logRejection(user, deviceId, input.id, input, err.message);
+        return { id: input.id, status: "rejected", permanent: true, error: err.message };
+      }
+      if (isUniqueViolation(err) && attempt === 1) {
+        // Lost a race with a concurrent request carrying the same id: re-run and it resolves to "duplicate".
+        return this.pushOne(user, deviceId, input, 2);
+      }
+      this.logger.error({ msg: "sync push failed", transactionId: input.id, err: String(err) });
+      return { id: input.id, status: "rejected", permanent: false, error: "Gagal sementara, akan dicoba lagi" };
+    }
+  }
+
+  /**
+   * A refused transaction lives only on the phone that made it, and the cash may already be in the drawer.
+   * Leaving a server-side trace lets the treasurer see it instead of it vanishing. Logged once per id,
+   * and never allowed to fail the push itself.
+   */
+  private async logRejection(user: AuthUser, deviceId: string, id: string, raw: unknown, reason: string): Promise<void> {
+    try {
+      const entityId = id.slice(0, 64) || "unknown";
+      const [seen] = await this.db
+        .select({ id: auditLogs.id })
+        .from(auditLogs)
+        .where(and(eq(auditLogs.cooperativeId, user.cooperativeId), eq(auditLogs.action, "sync.rejected"), eq(auditLogs.entityId, entityId)))
+        .limit(1);
+      if (seen) return;
+      const item = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+      const parsed = TransactionInput.safeParse(raw);
+      const total = parsed.success && parsed.data.type !== "REVERSAL" ? transactionTotal(parsed.data) : null;
+      await this.db.insert(auditLogs).values({
+        cooperativeId: user.cooperativeId,
+        actorId: user.userId,
+        action: "sync.rejected",
+        entity: "transaction",
+        entityId,
+        data: { reason, deviceId, type: typeof item.type === "string" ? item.type.slice(0, 30) : null, occurredAt: typeof item.occurredAt === "string" ? item.occurredAt.slice(0, 40) : null, total },
+      });
+    } catch (err) {
+      this.logger.error({ msg: "could not log rejection", transactionId: id, err: String(err) });
+    }
+  }
+
+  /** The cashier gave up on a refused transaction. Only allowed if the server never recorded it. */
+  async discard(user: AuthUser, id: string, reason: string): Promise<{ ok: true }> {
+    const [recorded] = await this.db.select({ id: transactions.id }).from(transactions).where(eq(transactions.id, id)).limit(1);
+    if (recorded) throw new ConflictException("Transaksi ini sudah tercatat di server, jadi tidak bisa dibuang.");
+    const [already] = await this.db
+      .select({ id: auditLogs.id })
+      .from(auditLogs)
+      .where(and(eq(auditLogs.cooperativeId, user.cooperativeId), eq(auditLogs.action, "sync.discarded"), eq(auditLogs.entityId, id)))
+      .limit(1);
+    if (!already) {
+      await this.db.insert(auditLogs).values({
+        cooperativeId: user.cooperativeId,
+        actorId: user.userId,
+        action: "sync.discarded",
+        entity: "transaction",
+        entityId: id,
+        data: { reason },
+      });
+    }
+    return { ok: true };
+  }
+
+  private async record(tx: DbTx, user: AuthUser, deviceId: string, input: TransactionInput): Promise<SyncPushResult> {
+    const coop = user.cooperativeId;
+    // Serialise writes per cooperative so server_seq commits in order and pull cursors never skip a row.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${coop}, 0))`);
+
+    const payloadHash = stableHash(input);
+    const [existing] = await tx
+      .select({ cooperativeId: transactions.cooperativeId, serverSeq: transactions.serverSeq, payloadHash: transactions.payloadHash })
+      .from(transactions)
+      .where(eq(transactions.id, input.id));
+    if (existing) {
+      if (existing.cooperativeId !== coop || existing.payloadHash !== payloadHash) {
+        throw new DomainError("ID transaksi sudah dipakai untuk data lain");
+      }
+      return { id: input.id, status: "duplicate", serverSeq: existing.serverSeq };
+    }
+
+    let journal: JournalLine[];
+    let stock: StockMovement[];
+    let total: number;
+    let memberId: string | null = null;
+    let reversesId: string | null = null;
+
+    if (input.type === "REVERSAL") {
+      const [original] = await tx
+        .select()
+        .from(transactions)
+        .where(and(eq(transactions.id, input.reversesId), eq(transactions.cooperativeId, coop)));
+      if (!original) throw new DomainError("Transaksi yang mau dibatalkan tidak ditemukan");
+      if (original.type === "REVERSAL") throw new DomainError("Pembatalan tidak bisa dibatalkan lagi");
+      const [already] = await tx
+        .select({ id: transactions.id })
+        .from(transactions)
+        .where(eq(transactions.reversesId, original.id));
+      if (already) throw new DomainError("Transaksi ini sudah dibatalkan sebelumnya");
+
+      const originalJournal = await tx.select().from(journalLines).where(eq(journalLines.transactionId, original.id));
+      const originalStock = await tx.select().from(stockMovements).where(eq(stockMovements.transactionId, original.id));
+      journal = reverseJournal(
+        originalJournal.map((l) => ({ account: l.account, debit: l.debit, credit: l.credit, ...(l.memberId ? { memberId: l.memberId } : {}) })),
+      );
+      stock = reverseStockMovements(originalStock.map((m) => ({ productId: m.productId, qtyDelta: m.qtyDelta })));
+      total = original.total;
+      memberId = original.memberId;
+      reversesId = original.id;
+    } else {
+      total = transactionTotal(input);
+      if (total > MAX_TRANSACTION_TOTAL) throw new DomainError("Nilai transaksi terlalu besar");
+      if ("memberId" in input && input.memberId) {
+        await this.assertMemberInCoop(tx, coop, input.memberId);
+        memberId = input.memberId;
+      }
+      if (input.type === "SALE" || input.type === "PURCHASE") {
+        await this.assertProductsInCoop(tx, coop, input.lines.map((l) => l.productId));
+      }
+      journal = buildJournal(input);
+      stock = buildStockMovements(input);
+    }
+
+    const when = effectiveOccurredAt(new Date(input.occurredAt), new Date());
+
+    const [row] = await tx
+      .insert(transactions)
+      .values({
+        id: input.id,
+        cooperativeId: coop,
+        type: input.type,
+        occurredAt: when.at,
+        createdById: user.userId,
+        deviceId,
+        total,
+        memberId,
+        note: input.type === "REVERSAL" ? input.reason : (input.note ?? null),
+        payload: input,
+        payloadHash,
+        reversesId,
+      })
+      .returning({ serverSeq: transactions.serverSeq });
+
+    if (journal.length) {
+      await tx.insert(journalLines).values(
+        journal.map((l) => ({ transactionId: input.id, cooperativeId: coop, account: l.account, debit: l.debit, credit: l.credit, memberId: l.memberId ?? null })),
+      );
+    }
+    if (stock.length) {
+      await tx.insert(stockMovements).values(
+        stock.map((m) => ({ transactionId: input.id, cooperativeId: coop, productId: m.productId, qtyDelta: m.qtyDelta })),
+      );
+    }
+    await tx.insert(auditLogs).values({
+      cooperativeId: coop,
+      actorId: user.userId,
+      action: input.type === "REVERSAL" ? "transaction.reverse" : "transaction.create",
+      entity: "transaction",
+      entityId: input.id,
+      data: { type: input.type, total, deviceId, ...(reversesId ? { reversesId } : {}),
+        ...(when.clamped ? { clampedOccurredAt: { claimed: input.occurredAt, stored: when.at.toISOString() } } : {}),
+      },
+    });
+
+    return { id: input.id, status: "created", serverSeq: row!.serverSeq };
+  }
+
+  private async assertProductsInCoop(tx: DbTx, coop: string, ids: string[]) {
+    const unique = [...new Set(ids)];
+    const found = await tx
+      .select({ id: products.id })
+      .from(products)
+      .where(and(eq(products.cooperativeId, coop), inArray(products.id, unique)));
+    if (found.length !== unique.length) throw new DomainError("Ada produk yang tidak dikenal");
+  }
+
+  private async assertMemberInCoop(tx: DbTx, coop: string, memberId: string) {
+    const [m] = await tx
+      .select({ id: members.id })
+      .from(members)
+      .where(and(eq(members.cooperativeId, coop), eq(members.id, memberId)));
+    if (!m) throw new DomainError("Anggota tidak dikenal");
+  }
+
+  async pull(user: AuthUser, since: number, limit: number): Promise<SyncPullResponse> {
+    const coop = user.cooperativeId;
+    const rows = await this.db
+      .select({
+        id: transactions.id,
+        serverSeq: transactions.serverSeq,
+        type: transactions.type,
+        occurredAt: transactions.occurredAt,
+        total: transactions.total,
+        memberId: transactions.memberId,
+        reversesId: transactions.reversesId,
+        createdBy: users.name,
+      })
+      .from(transactions)
+      .innerJoin(users, eq(users.id, transactions.createdById))
+      .where(and(eq(transactions.cooperativeId, coop), gt(transactions.serverSeq, since)))
+      .orderBy(asc(transactions.serverSeq))
+      .limit(limit + 1);
+
+    const hasMore = rows.length > limit;
+    const page = rows.slice(0, limit);
+    const ids = page.map((r) => r.id);
+    const reversals = ids.length
+      ? await this.db
+          .select({ id: transactions.id, reversesId: transactions.reversesId })
+          .from(transactions)
+          .where(and(eq(transactions.cooperativeId, coop), inArray(transactions.reversesId, ids)))
+      : [];
+    const reversedBy = new Map(reversals.map((r) => [r.reversesId!, r.id]));
+
+    const [productRows, memberRows, stockRows] = await Promise.all([
+      this.db.select().from(products).where(eq(products.cooperativeId, coop)).orderBy(asc(products.name)),
+      this.db.select().from(members).where(eq(members.cooperativeId, coop)).orderBy(asc(members.memberNo)),
+      this.db
+        .select({ productId: stockMovements.productId, qty: sql<number>`COALESCE(SUM(${stockMovements.qtyDelta}), 0)::int` })
+        .from(stockMovements)
+        .where(eq(stockMovements.cooperativeId, coop))
+        .groupBy(stockMovements.productId),
+    ]);
+    const stockOf = new Map(stockRows.map((r) => [r.productId, Number(r.qty)]));
+
+    return {
+      cursor: page.at(-1)?.serverSeq ?? since,
+      hasMore,
+      transactions: page.map((r) => ({
+        ...r,
+        occurredAt: r.occurredAt.toISOString(),
+        reversedById: reversedBy.get(r.id) ?? null,
+      })),
+      products: productRows.map((p) => ({
+        id: p.id, name: p.name, unit: p.unit, salePrice: p.salePrice, active: p.active, version: p.version,
+        stock: stockOf.get(p.id) ?? 0, lowStockAt: p.lowStockAt,
+      })),
+      members: memberRows.map((m) => ({ id: m.id, memberNo: m.memberNo, name: m.name, active: m.active })),
+    };
+  }
+}

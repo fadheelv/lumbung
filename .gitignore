@@ -1,0 +1,11 @@
+node_modules
+dist
+dev-dist
+coverage
+*.tsbuildinfo
+*.log
+.DS_Store
+
+# Real secrets stay local. .env.test holds test-only values and is committed for CI.
+.env
+.env.local

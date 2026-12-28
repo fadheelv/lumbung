@@ -1,0 +1,12 @@
+{
+  "name": "lumbung",
+  "private": true,
+  "packageManager": "pnpm@10.28.0",
+  "scripts": {
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck",
+    "dev:api": "pnpm --filter @lumbung/api dev",
+    "dev:web": "pnpm --filter @lumbung/web dev"
+  }
+}

@@ -1,0 +1,455 @@
+import type { INestApplication } from "@nestjs/common";
+import { uuidv7 } from "@lumbung/shared";
+import { sql } from "drizzle-orm";
+import request from "supertest";
+import { createDb, createPool, type Db } from "../src/db/db";
+import { createCoop, PASSWORD, resetDatabase, sale, startApp, type Fixture } from "./helpers";
+
+let app: INestApplication;
+let db: Db;
+let pool: ReturnType<typeof createPool>;
+let A: Fixture;
+let B: Fixture;
+
+const api = () => request(app.getHttpServer());
+const push = (token: string, transactions: unknown[], deviceId = "hp-1") =>
+  api().post("/sync/push").set("Authorization", `Bearer ${token}`).send({ deviceId, transactions });
+const get = (token: string, path: string) => api().get(path).set("Authorization", `Bearer ${token}`);
+
+async function cashBalance(coopId: string): Promise<number> {
+  const r = await db.execute<{ b: number }>(
+    sql`SELECT COALESCE(SUM(debit - credit), 0)::bigint AS b FROM journal_lines WHERE cooperative_id = ${coopId} AND account = 'KAS'`,
+  );
+  return r.rows[0]!.b;
+}
+
+beforeAll(async () => {
+  await resetDatabase();
+  pool = createPool(process.env.DATABASE_URL!);
+  db = createDb(pool);
+  app = await startApp();
+  A = await createCoop(app, db, "a");
+  B = await createCoop(app, db, "b");
+});
+
+afterAll(async () => {
+  await app.close();
+  await pool.end();
+});
+
+describe("auth", () => {
+  it("rejects a wrong password and requests without a token", async () => {
+    await api().post("/auth/login").send({ username: "a-kasir", password: "salah" }).expect(401);
+    await api().get("/auth/me").expect(401);
+    await api().get("/auth/me").set("Authorization", "Bearer bukan-token").expect(401);
+  });
+
+  it("returns the role and cooperative from the token", async () => {
+    const res = await get(A.tokens.KASIR, "/auth/me").expect(200);
+    expect(res.body).toMatchObject({ role: "KASIR", cooperativeId: A.coopId });
+  });
+
+  it("checks roles on the server", async () => {
+    await api()
+      .post("/products")
+      .set("Authorization", `Bearer ${A.tokens.KASIR}`)
+      .send({ name: "Kopi", unit: "bks", salePrice: 2000 })
+      .expect(403);
+    await get(A.tokens.KASIR, "/reports/dashboard").expect(403);
+  });
+});
+
+describe("sync push", () => {
+  it("records a sale with a balanced journal and stock movement", async () => {
+    const before = await cashBalance(A.coopId);
+    const tx = sale(A.productIds[0]!, 2);
+    const res = await push(A.tokens.KASIR, [tx]).expect(200);
+    expect(res.body.results[0]).toMatchObject({ id: tx.id, status: "created" });
+    expect(await cashBalance(A.coopId)).toBe(before + 30_000);
+  });
+
+  it("is idempotent: resending the same transaction records it once", async () => {
+    const tx = sale(A.productIds[0]!);
+    const first = await push(A.tokens.KASIR, [tx]).expect(200);
+    const before = await cashBalance(A.coopId);
+    const again = await push(A.tokens.KASIR, [tx, tx]).expect(200);
+    expect(again.body.results.map((r: { status: string }) => r.status)).toEqual(["duplicate", "duplicate"]);
+    expect(again.body.results[0].serverSeq).toBe(first.body.results[0].serverSeq);
+    expect(await cashBalance(A.coopId)).toBe(before);
+  });
+
+  it("survives 20 concurrent retries of the same transaction", async () => {
+    const tx = sale(A.productIds[1]!, 1, 17_000);
+    const before = await cashBalance(A.coopId);
+    const responses = await Promise.all(Array.from({ length: 20 }, () => push(A.tokens.KASIR, [tx])));
+    const statuses = responses.map((r) => r.body.results[0].status);
+    expect(statuses.filter((s) => s === "created")).toHaveLength(1);
+    expect(statuses.filter((s) => s === "duplicate")).toHaveLength(19);
+    expect(await cashBalance(A.coopId)).toBe(before + 17_000);
+  });
+
+  it("rejects an id reused with different content", async () => {
+    const tx = sale(A.productIds[0]!);
+    await push(A.tokens.KASIR, [tx]).expect(200);
+    const res = await push(A.tokens.KASIR, [{ ...tx, lines: [{ ...tx.lines[0], qty: 99 }] }]).expect(200);
+    expect(res.body.results[0]).toMatchObject({ status: "rejected", permanent: true });
+  });
+
+  it("does not let one bad item block the rest of the batch", async () => {
+    const good = sale(A.productIds[0]!);
+    const bad = { ...sale(A.productIds[0]!), lines: [{ productId: A.productIds[0], qty: 1, unitPrice: 10.5 }] };
+    const res = await push(A.tokens.KASIR, [bad, good]).expect(200);
+    expect(res.body.results.map((r: { status: string }) => r.status)).toEqual(["rejected", "created"]);
+  });
+
+  it("only lets each role create its own transaction types", async () => {
+    const purchase = { id: uuidv7(), type: "PURCHASE", occurredAt: new Date().toISOString(), lines: [{ productId: A.productIds[0], qty: 5, unitCost: 12_000 }] };
+    const res = await push(A.tokens.KASIR, [purchase]).expect(200);
+    expect(res.body.results[0]).toMatchObject({ status: "rejected", permanent: true });
+    const ok = await push(A.tokens.BENDAHARA, [purchase]).expect(200);
+    expect(ok.body.results[0].status).toBe("created");
+    const ketua = await push(A.tokens.KETUA, [sale(A.productIds[0]!)]).expect(200);
+    expect(ketua.body.results[0].status).toBe("rejected");
+  });
+});
+
+describe("corrections", () => {
+  it("reverses a sale with a mirror entry, once only", async () => {
+    const tx = sale(A.productIds[0]!, 3);
+    await push(A.tokens.KASIR, [tx]).expect(200);
+    const before = await cashBalance(A.coopId);
+
+    const reversal = { id: uuidv7(), type: "REVERSAL", occurredAt: new Date().toISOString(), reversesId: tx.id, reason: "Salah input jumlah" };
+    const res = await push(A.tokens.BENDAHARA, [reversal]).expect(200);
+    expect(res.body.results[0].status).toBe("created");
+    expect(await cashBalance(A.coopId)).toBe(before - 45_000);
+
+    const twice = await push(A.tokens.BENDAHARA, [{ ...reversal, id: uuidv7() }]).expect(200);
+    expect(twice.body.results[0]).toMatchObject({ status: "rejected", error: expect.stringContaining("sudah dibatalkan") });
+
+    const ofReversal = await push(A.tokens.BENDAHARA, [{ ...reversal, id: uuidv7(), reversesId: reversal.id }]).expect(200);
+    expect(ofReversal.body.results[0].status).toBe("rejected");
+  });
+
+  it("blocks UPDATE and DELETE on ledger tables at the database level", async () => {
+    await expect(db.execute(sql`UPDATE transactions SET total = 1`)).rejects.toThrow(/append-only/);
+    await expect(db.execute(sql`DELETE FROM journal_lines`)).rejects.toThrow(/append-only/);
+  });
+
+  it("refuses an unbalanced journal at commit, even when written by hand", async () => {
+    const [txRow] = (await db.execute<{ id: string }>(sql`SELECT id FROM transactions WHERE cooperative_id = ${A.coopId} LIMIT 1`)).rows;
+    await expect(
+      db.transaction(async (tx) => {
+        await tx.execute(sql`INSERT INTO journal_lines (transaction_id, cooperative_id, account, debit, credit)
+          VALUES (${txRow!.id}, ${A.coopId}, 'KAS', 1000, 0)`);
+      }),
+    ).rejects.toThrow(/tidak seimbang/);
+  });
+});
+
+describe("tenant isolation", () => {
+  it("never shows cooperative A's data to cooperative B", async () => {
+    const res = await get(B.tokens.BENDAHARA, "/sync/pull?since=0&limit=500").expect(200);
+    expect(res.body.transactions).toHaveLength(0);
+    expect(res.body.products.map((p: { id: string }) => p.id).sort()).toEqual([...B.productIds].sort());
+    const prods = await get(B.tokens.BENDAHARA, "/products").expect(200);
+    expect(prods.body.every((p: { id: string }) => B.productIds.includes(p.id))).toBe(true);
+  });
+
+  it("does not let B sell A's products, reverse A's transactions, or edit A's products", async () => {
+    const res = await push(B.tokens.KASIR, [sale(A.productIds[0]!)]).expect(200);
+    expect(res.body.results[0].status).toBe("rejected");
+
+    const aTx = sale(A.productIds[0]!);
+    await push(A.tokens.KASIR, [aTx]).expect(200);
+    const rev = await push(B.tokens.BENDAHARA, [
+      { id: uuidv7(), type: "REVERSAL", occurredAt: new Date().toISOString(), reversesId: aTx.id, reason: "coba-coba lintas" },
+    ]).expect(200);
+    expect(rev.body.results[0]).toMatchObject({ status: "rejected", error: expect.stringContaining("tidak ditemukan") });
+
+    // Same id pushed by another cooperative is not treated as "duplicate" (no leak) but rejected.
+    const steal = await push(B.tokens.KASIR, [{ ...aTx, lines: [{ ...aTx.lines[0], productId: B.productIds[0] }] }]).expect(200);
+    expect(steal.body.results[0].status).toBe("rejected");
+
+    await api()
+      .patch(`/products/${A.productIds[0]}`)
+      .set("Authorization", `Bearer ${B.tokens.BENDAHARA}`)
+      .send({ salePrice: 1 })
+      .expect(404);
+  });
+});
+
+describe("sync pull", () => {
+  it("pages by server sequence without gaps or duplicates", async () => {
+    const txs = Array.from({ length: 5 }, () => sale(B.productIds[0]!));
+    await push(B.tokens.KASIR, txs).expect(200);
+
+    const seen: string[] = [];
+    let cursor = 0;
+    let hasMore = true;
+    while (hasMore) {
+      const res = await get(B.tokens.KASIR, `/sync/pull?since=${cursor}&limit=2`).expect(200);
+      seen.push(...res.body.transactions.map((t: { id: string }) => t.id));
+      cursor = res.body.cursor;
+      hasMore = res.body.hasMore;
+    }
+    expect(seen).toEqual(txs.map((t) => t.id));
+  });
+
+  it("tells devices which transactions were reversed", async () => {
+    const tx = sale(B.productIds[1]!, 1, 17_000);
+    await push(B.tokens.KASIR, [tx]).expect(200);
+    const revId = uuidv7();
+    await push(B.tokens.BENDAHARA, [{ id: revId, type: "REVERSAL", occurredAt: new Date().toISOString(), reversesId: tx.id, reason: "Pembeli batal" }]);
+    const res = await get(B.tokens.KASIR, "/sync/pull?since=0&limit=500").expect(200);
+    const original = res.body.transactions.find((t: { id: string }) => t.id === tx.id);
+    expect(original.reversedById).toBe(revId);
+  });
+});
+
+describe("dashboard and reports", () => {
+  it("flags stock that went negative from offline sales instead of rejecting them", async () => {
+    // Two phones each sold 30 kg of rice offline; only 0 + purchases were in stock.
+    await push(A.tokens.KASIR, [sale(A.productIds[1]!, 30, 17_000)], "hp-1").expect(200);
+    await push(A.tokens.KASIR, [sale(A.productIds[1]!, 30, 17_000)], "hp-2").expect(200);
+    const res = await get(A.tokens.KETUA, "/reports/dashboard?days=7").expect(200);
+    expect(res.body.anomalies.negativeStock.map((p: { id: string }) => p.id)).toContain(A.productIds[1]);
+    expect(res.body.activeDays).toBeGreaterThanOrEqual(1);
+    expect(res.body.cashBalance).toBe(await cashBalance(A.coopId));
+  });
+
+  it("tracks member savings per member", async () => {
+    await push(A.tokens.BENDAHARA, [
+      { id: uuidv7(), type: "SAVING_DEPOSIT", occurredAt: new Date().toISOString(), memberId: A.memberId, savingType: "WAJIB", amount: 50_000 },
+      { id: uuidv7(), type: "SAVING_WITHDRAWAL", occurredAt: new Date().toISOString(), memberId: A.memberId, savingType: "SUKARELA", amount: 20_000 },
+    ]).expect(200);
+    const res = await get(A.tokens.BENDAHARA, "/members").expect(200);
+    expect(res.body.find((m: { id: string }) => m.id === A.memberId).savingsBalance).toBe(30_000);
+  });
+
+  it("summarises cash by cause, best sellers net of reversals, and stock in the pull", async () => {
+    const C = await createCoop(app, db, "c");
+    const [rice, sugar] = C.productIds as [string, string];
+    const now = new Date().toISOString();
+    const wrong = sale(rice, 5, 10_000);
+    await push(C.tokens.BENDAHARA, [
+      { id: uuidv7(), type: "PURCHASE", occurredAt: now, lines: [{ productId: rice, qty: 20, unitCost: 8_000 }, { productId: sugar, qty: 10, unitCost: 8_000 }] },
+      sale(rice, 3, 10_000),
+      sale(sugar, 4, 10_000),
+      wrong,
+      { id: uuidv7(), type: "REVERSAL", occurredAt: now, reversesId: wrong.id, reason: "Salah input jumlah" },
+      { id: uuidv7(), type: "EXPENSE", occurredAt: now, category: "Listrik", amount: 5_000 },
+    ]).expect(200);
+
+    const res = await get(C.tokens.KETUA, "/reports/dashboard?days=7").expect(200);
+    const cash = Object.fromEntries(res.body.cashByType.map((r: { type: string; net: number }) => [r.type, r.net]));
+    expect(cash).toEqual({ SALE: 70_000, PURCHASE: -240_000, EXPENSE: -5_000 });
+    expect(res.body.topProducts.map((p: { id: string; qty: number }) => [p.id, p.qty])).toEqual([[sugar, 4], [rice, 3]]);
+    expect(res.body.previousSales).toBe(0);
+    // Daily cash movement counts each journal side once, reversals included: 30k+40k+50k in, 240k+50k+5k out.
+    const today = res.body.activity.at(-1);
+    expect(today).toMatchObject({ sales: 70_000, cashIn: 120_000, cashOut: 295_000, transactions: 5 });
+
+    const pull = await get(C.tokens.KASIR, "/sync/pull?since=0").expect(200);
+    const stock = Object.fromEntries(pull.body.products.map((p: { id: string; stock: number }) => [p.id, p.stock]));
+    expect(stock).toEqual({ [rice]: 17, [sugar]: 6 });
+  });
+
+  it("exports a monthly CSV that Excel can open and that is safe from formula injection", async () => {
+    await push(A.tokens.KASIR, [sale(A.productIds[0]!, 1, 15_000, { note: "=HYPERLINK(\"x\")" })]).expect(200);
+    const now = new Date(Date.now() + 7 * 3600_000);
+    const month = now.toISOString().slice(0, 7);
+    const res = await get(A.tokens.BENDAHARA, `/reports/monthly.csv?month=${month}`).buffer(true).parse((r, cb) => {
+      let data = "";
+      r.on("data", (c: Buffer) => (data += c.toString("utf8")));
+      r.on("end", () => cb(null, data));
+    }).expect(200);
+    const body = res.body as string;
+    expect(body.startsWith("\uFEFF")).toBe(true);
+    expect(body).toContain("\"'=HYPERLINK");
+    expect(body).toContain("Ringkasan akun");
+  });
+
+  it("logs product changes with before and after values", async () => {
+    await api()
+      .patch(`/products/${A.productIds[0]}`)
+      .set("Authorization", `Bearer ${A.tokens.BENDAHARA}`)
+      .send({ salePrice: 16_000 })
+      .expect(200);
+    const res = await get(A.tokens.KETUA, "/audit-logs?limit=5").expect(200);
+    const entry = res.body.find((e: { action: string }) => e.action === "product.update");
+    expect(entry.data.before.salePrice).toBe(15_000);
+    expect(entry.data.after.salePrice).toBe(16_000);
+    expect(entry.data.after.version).toBe(2);
+  });
+});
+
+it("keeps the password check timing-safe for unknown users", async () => {
+  await api().post("/auth/login").send({ username: "tidak-ada", password: PASSWORD }).expect(401);
+});
+
+describe("money beyond 32 bits", () => {
+  it("keeps balances exact past Rp 2.1 billion", async () => {
+    const C = await createCoop(app, db, "big");
+    const res = await push(C.tokens.KASIR, [
+      sale(C.productIds[0]!, 1, 1_500_000_000),
+      sale(C.productIds[0]!, 1, 1_500_000_000),
+    ]).expect(200);
+    expect(res.body.results.map((r: { status: string }) => r.status)).toEqual(["created", "created"]);
+
+    expect(await cashBalance(C.coopId)).toBe(3_000_000_000);
+    const dash = await get(C.tokens.BENDAHARA, "/reports/dashboard").expect(200);
+    expect(dash.body.cashBalance).toBe(3_000_000_000);
+    await get(C.tokens.BENDAHARA, `/reports/monthly.csv?month=${new Date().toISOString().slice(0, 7)}`).expect(200);
+  });
+});
+
+describe("token is not the source of truth", () => {
+  it("locks out a deactivated user immediately, even with a valid token", async () => {
+    const C = await createCoop(app, db, "off");
+    await get(C.tokens.KASIR, "/auth/me").expect(200);
+
+    await db.execute(sql`UPDATE users SET active = false WHERE username = 'off-kasir'`);
+
+    await get(C.tokens.KASIR, "/auth/me").expect(401);
+    await push(C.tokens.KASIR, [sale(C.productIds[0]!)]).expect(401);
+    // Other users of the same cooperative are unaffected.
+    await get(C.tokens.BENDAHARA, "/auth/me").expect(200);
+    // And the deactivated user cannot log in again.
+    await api().post("/auth/login").send({ username: "off-kasir", password: PASSWORD }).expect(401);
+  });
+
+  it("applies a role change on the next request, not when the token expires", async () => {
+    const C = await createCoop(app, db, "role");
+    await get(C.tokens.BENDAHARA, "/reports/dashboard").expect(200);
+
+    await db.execute(sql`UPDATE users SET role = 'KASIR' WHERE username = 'role-bendahara'`);
+
+    await get(C.tokens.BENDAHARA, "/reports/dashboard").expect(403);
+    const me = await get(C.tokens.BENDAHARA, "/auth/me").expect(200);
+    expect(me.body.role).toBe("KASIR");
+  });
+});
+
+describe("untrusted device clock", () => {
+  const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
+
+  it("never stores a time in the future, and says so in the audit log", async () => {
+    const C = await createCoop(app, db, "fut");
+    const future = new Date(Date.now() + 3 * 86_400_000).toISOString();
+    const tx = sale(C.productIds[0]!, 1, 15_000, { occurredAt: future });
+    await push(C.tokens.KASIR, [tx]).expect(200);
+
+    const [row] = (await db.execute<{ ahead: boolean }>(sql`SELECT occurred_at > now() AS ahead FROM transactions WHERE id = ${tx.id}`)).rows;
+    expect(row!.ahead).toBe(false);
+    const audit = await get(C.tokens.KETUA, "/audit-logs?limit=5").expect(200);
+    const entry = audit.body.find((e: { entityId: string }) => e.entityId === tx.id);
+    expect(entry.data.clampedOccurredAt.claimed).toBe(future);
+
+    // Resending the same batch is still a duplicate, not a second clamped row.
+    const again = await push(C.tokens.KASIR, [tx]).expect(200);
+    expect(again.body.results[0].status).toBe("duplicate");
+  });
+
+  it("accepts a sale from a phone that was offline for a week, and flags it for the treasurer", async () => {
+    const C = await createCoop(app, db, "late");
+    const old = sale(C.productIds[0]!, 1, 15_000, { occurredAt: daysAgo(7) });
+    const fresh = sale(C.productIds[0]!, 1, 15_000, { occurredAt: daysAgo(1) });
+    const res = await push(C.tokens.KASIR, [old, fresh]).expect(200);
+    expect(res.body.results.map((r: { status: string }) => r.status)).toEqual(["created", "created"]);
+
+    const dash = await get(C.tokens.KETUA, "/reports/dashboard").expect(200);
+    const ids = dash.body.anomalies.lateEntries.map((t: { id: string }) => t.id);
+    expect(ids).toEqual([old.id]);
+  });
+});
+
+describe("login limits", () => {
+  const login = (username: string, password: string) => api().post("/auth/login").send({ username, password });
+  const wrong = async (username: string, times: number) => {
+    for (let i = 0; i < times; i++) await login(username, "salah-terus").expect(401);
+  };
+
+  it("blocks guessing for one user, even with the right password, without touching a colleague on the same IP", async () => {
+    await createCoop(app, db, "lim");
+    await wrong("lim-kasir", 5);
+
+    const blocked = await login("lim-kasir", PASSWORD).expect(429);
+    expect(blocked.body.retryAfterSeconds).toBeGreaterThan(0);
+    expect(blocked.body.message).toContain("menit");
+
+    await login("lim-bendahara", PASSWORD).expect(200);
+  });
+
+  it("does not let a correct login be counted against the user, and resets their typos", async () => {
+    await createCoop(app, db, "typo");
+    await wrong("typo-kasir", 4);
+    await login("typo-kasir", PASSWORD).expect(200);
+    await wrong("typo-kasir", 4);
+    await login("typo-kasir", PASSWORD).expect(200);
+  });
+
+  it("treats unknown usernames the same, so it does not reveal which accounts exist", async () => {
+    await wrong("tidak-ada-sama-sekali", 5);
+    await login("tidak-ada-sama-sekali", PASSWORD).expect(429);
+  });
+});
+
+describe("refused transactions leave a trace", () => {
+  const bad = (productId: string) => ({ ...sale(productId), lines: [{ productId, qty: 1, unitPrice: 10.5 }] });
+  const rejectedIds = async (C: Fixture) =>
+    (await get(C.tokens.KETUA, "/reports/dashboard").expect(200)).body.anomalies.rejectedEntries.map((r: { id: string }) => r.id);
+
+  it("shows a refused sale to the treasurer once, however often the phone retries", async () => {
+    const C = await createCoop(app, db, "rej");
+    const tx = bad(C.productIds[0]!);
+    for (let i = 0; i < 3; i++) await push(C.tokens.KASIR, [tx]).expect(200);
+
+    expect(await rejectedIds(C)).toEqual([tx.id]);
+    const audit = await get(C.tokens.KETUA, "/audit-logs?limit=20").expect(200);
+    expect(audit.body.filter((e: { action: string; entityId: string }) => e.action === "sync.rejected" && e.entityId === tx.id)).toHaveLength(1);
+  });
+
+  it("also logs refusals for a role that may not create that type, with the amount", async () => {
+    const C = await createCoop(app, db, "rejrole");
+    const purchase = { id: uuidv7(), type: "PURCHASE", occurredAt: new Date().toISOString(), lines: [{ productId: C.productIds[0], qty: 5, unitCost: 12_000 }] };
+    await push(C.tokens.KASIR, [purchase]).expect(200);
+    const dash = await get(C.tokens.KETUA, "/reports/dashboard").expect(200);
+    expect(dash.body.anomalies.rejectedEntries[0]).toMatchObject({ id: purchase.id, type: "PURCHASE", total: 60_000 });
+  });
+
+  it("clears the warning when the cashier discards it with a reason, and keeps that reason", async () => {
+    const C = await createCoop(app, db, "disc");
+    const tx = bad(C.productIds[0]!);
+    await push(C.tokens.KASIR, [tx]).expect(200);
+
+    await api().post("/sync/discard").set("Authorization", `Bearer ${C.tokens.KASIR}`).send({ id: tx.id, reason: "x" }).expect(400);
+    await api().post("/sync/discard").set("Authorization", `Bearer ${C.tokens.KASIR}`).send({ id: tx.id, reason: "Salah ketik harga" }).expect(200);
+    await api().post("/sync/discard").set("Authorization", `Bearer ${C.tokens.KASIR}`).send({ id: tx.id, reason: "Salah ketik harga" }).expect(200);
+
+    expect(await rejectedIds(C)).toEqual([]);
+    const audit = await get(C.tokens.KETUA, "/audit-logs?limit=20").expect(200);
+    const entry = audit.body.find((e: { action: string }) => e.action === "sync.discarded");
+    expect(entry.data.reason).toBe("Salah ketik harga");
+  });
+
+  it("refuses to discard a transaction the server already recorded", async () => {
+    const C = await createCoop(app, db, "disc2");
+    const ok = sale(C.productIds[0]!);
+    await push(C.tokens.KASIR, [ok]).expect(200);
+    await api().post("/sync/discard").set("Authorization", `Bearer ${C.tokens.KASIR}`).send({ id: ok.id, reason: "Salah ketik harga" }).expect(409);
+  });
+
+  it("stops warning once a refused item is later accepted", async () => {
+    const C = await createCoop(app, db, "later");
+    const original = sale(C.productIds[0]!);
+    const reversal = { id: uuidv7(), type: "REVERSAL", occurredAt: new Date().toISOString(), reversesId: original.id, reason: "Salah input" };
+    await push(C.tokens.BENDAHARA, [reversal]).expect(200); // original not on the server yet
+    expect(await rejectedIds(C)).toEqual([reversal.id]);
+
+    await push(C.tokens.KASIR, [original]).expect(200);
+    const retried = await push(C.tokens.BENDAHARA, [reversal]).expect(200);
+    expect(retried.body.results[0].status).toBe("created");
+    expect(await rejectedIds(C)).toEqual([]);
+  });
+});

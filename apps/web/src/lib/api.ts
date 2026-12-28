@@ -1,0 +1,42 @@
+import { SyncEngine } from "./sync";
+import { db, type Session } from "./db";
+
+export const API_URL = (import.meta.env.VITE_API_URL as string | undefined) ?? "/api";
+export const engine = new SyncEngine(db, API_URL);
+
+export async function login(username: string, password: string): Promise<Session> {
+  const res = await fetch(`${API_URL}/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password }),
+  });
+  if (res.status === 401) throw new Error("Username atau password salah");
+  if (res.status === 429) {
+    const body = (await res.json().catch(() => null)) as { message?: string } | null;
+    throw new Error(body?.message ?? "Terlalu banyak percobaan salah. Tunggu beberapa menit.");
+  }
+  if (!res.ok) throw new Error("Tidak bisa menghubungi server. Login pertama butuh internet.");
+  const body = (await res.json()) as { accessToken: string; user: Session["user"]; cooperative: Session["cooperative"] };
+  const session: Session = { token: body.accessToken, user: body.user, cooperative: body.cooperative };
+
+  const previous = await db.getMeta<Session>("session");
+  if (previous && previous.cooperative.id !== session.cooperative.id) {
+    // Different cooperative on the same phone: never mix their local data.
+    const pending = await db.outbox.count();
+    if (pending > 0) throw new Error("Masih ada transaksi koperasi lain yang belum terkirim di HP ini.");
+    await Promise.all([db.transactions.clear(), db.products.clear(), db.members.clear(), db.setMeta("cursor", 0)]);
+  }
+  await db.setMeta("session", session);
+  await db.setMeta("authExpired", false);
+  return session;
+}
+
+export async function logout(): Promise<void> {
+  // Pending items stay in the outbox; they belong to the cooperative and are sent after the next login.
+  await db.meta.delete("session");
+}
+
+export async function authedGet(path: string): Promise<Response> {
+  const session = await db.getMeta<Session>("session");
+  return fetch(`${API_URL}${path}`, { headers: { Authorization: `Bearer ${session?.token ?? ""}` } });
+}

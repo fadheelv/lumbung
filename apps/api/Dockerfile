@@ -1,0 +1,21 @@
+# Build from the repo root:  docker build -f apps/api/Dockerfile -t lumbung-api .
+FROM node:22-alpine AS build
+RUN corepack enable
+WORKDIR /repo
+COPY . .
+RUN pnpm install --frozen-lockfile \
+ && pnpm --filter @lumbung/shared build \
+ && pnpm --filter @lumbung/api build \
+ && pnpm --filter @lumbung/api deploy --prod --legacy /out
+
+FROM node:22-alpine
+ENV NODE_ENV=production
+WORKDIR /app
+COPY --from=build /out/node_modules ./node_modules
+COPY --from=build /out/package.json ./package.json
+COPY --from=build /repo/apps/api/dist ./dist
+COPY --from=build /repo/apps/api/drizzle ./drizzle
+USER node
+EXPOSE 3000
+HEALTHCHECK --interval=30s --timeout=3s CMD wget -qO- http://localhost:3000/health || exit 1
+CMD ["sh", "-c", "node dist/db/migrate-cli.js && node dist/main.js"]
