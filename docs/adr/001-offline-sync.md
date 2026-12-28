@@ -21,6 +21,9 @@ the same request more than once. Phone clocks are often wrong.
    the server computes the difference against the book as of the time of the count. An older count that arrives after a newer one
    is refused. A sale from before the count that syncs after it would be subtracted twice; it is still accepted, and the dashboard
    asks for a new count.
+6. **Adding fields to old entries.** Pull only returns what is new, so a device would never learn details the server starts sending
+   later. The server sets `details: true` in a pull; a device seeing it for the first time resets its cursor and reads the history
+   once more. Rows are keyed by id, so this overwrites and never duplicates. An app that updates before the server just waits.
 
 ## Consequences
 - Writes within one cooperative are serialised. At village scale (tens of transactions per hour) this is not a bottleneck;

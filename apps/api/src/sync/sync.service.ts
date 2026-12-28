@@ -9,8 +9,8 @@ import {
   TransactionInput,
   transactionTotal,
   type JournalLine,
-  type StockCountInput,
   type StockMovement,
+  type SyncedTransactionDto,
   type SyncPullResponse,
   type SyncPushResult,
 } from "@lumbung/shared";
@@ -32,6 +32,17 @@ import {
 export class DomainError extends Error {}
 
 const MAX_TRANSACTION_TOTAL = 2_000_000_000;
+
+/** The parts of an entry a person would ask about later: which goods, at what price, what for, and why. */
+function entryDetails(input: TransactionInput): Pick<SyncedTransactionDto, "lines" | "category" | "reason" | "note"> {
+  return {
+    ...(input.type === "SALE" ? { lines: input.lines.map((l) => ({ productId: l.productId, qty: l.qty, price: l.unitPrice })) } : {}),
+    ...(input.type === "PURCHASE" ? { lines: input.lines.map((l) => ({ productId: l.productId, qty: l.qty, price: l.unitCost })) } : {}),
+    ...(input.type === "EXPENSE" ? { category: input.category } : {}),
+    ...("reason" in input ? { reason: input.reason } : {}),
+    ...("note" in input && input.note ? { note: input.note } : {}),
+  };
+}
 
 @Injectable()
 export class SyncService {
@@ -351,8 +362,8 @@ export class SyncService {
         memberId: transactions.memberId,
         reversesId: transactions.reversesId,
         createdBy: users.name,
-        /** Only counts need it: what was counted, and why it differed. */
-        count: sql<StockCountInput | null>`CASE WHEN ${transactions.type} = 'STOCK_COUNT' THEN ${transactions.payload} END`,
+        /** As the device sent it and validated on the way in. Never returned whole: see entryDetails(). */
+        payload: transactions.payload,
       })
       .from(transactions)
       .innerJoin(users, eq(users.id, transactions.createdById))
@@ -392,20 +403,24 @@ export class SyncService {
     return {
       cursor: page.at(-1)?.serverSeq ?? since,
       hasMore,
-      transactions: page.map(({ count, ...r }) => ({
-        ...r,
-        occurredAt: r.occurredAt.toISOString(),
-        reversedById: reversedBy.get(r.id) ?? null,
-        ...(r.type === "OPENING_STOCK" || count
-          ? {
-              stockLines: stockOnlyRows.filter((l) => l.transactionId === r.id).map(({ productId, qty }) => {
-                const counted = count?.lines.find((l) => l.productId === productId)?.counted;
-                return { productId, qty, ...(counted === undefined ? {} : { counted }) };
-              }),
-            }
-          : {}),
-        ...(count ? { reason: count.reason } : {}),
-      })),
+      details: true,
+      transactions: page.map(({ payload, ...r }) => {
+        const input = payload as TransactionInput;
+        return {
+          ...r,
+          occurredAt: r.occurredAt.toISOString(),
+          reversedById: reversedBy.get(r.id) ?? null,
+          ...(input.type === "OPENING_STOCK" || input.type === "STOCK_COUNT"
+            ? {
+                stockLines: stockOnlyRows.filter((l) => l.transactionId === r.id).map(({ productId, qty }) => {
+                  const counted = input.type === "STOCK_COUNT" ? input.lines.find((l) => l.productId === productId)?.counted : undefined;
+                  return { productId, qty, ...(counted === undefined ? {} : { counted }) };
+                }),
+              }
+            : {}),
+          ...entryDetails(input),
+        };
+      }),
       products: productRows.map((p) => ({
         id: p.id, name: p.name, unit: p.unit, salePrice: p.salePrice, active: p.active, version: p.version,
         stock: stockOf.get(p.id) ?? 0, lowStockAt: p.lowStockAt,

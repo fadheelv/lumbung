@@ -3,6 +3,7 @@ import { ACCOUNTS, LATE_ENTRY_DAYS, LATE_ENTRY_LOOKBACK_DAYS, type AccountKey } 
 import { sql } from "drizzle-orm";
 import type { AuthUser } from "../common/auth-user";
 import { DB, type Db } from "../db/db";
+import { daysIn, reportPeriod } from "./period";
 
 const TZ = "Asia/Jakarta";
 
@@ -17,8 +18,9 @@ function csvCell(v: unknown): string {
 export class ReportsService {
   constructor(@Inject(DB) private readonly db: Db) {}
 
-  async dashboard(user: AuthUser, days: number) {
+  async dashboard(user: AuthUser, q: { days: number; month?: string }) {
     const coop = user.cooperativeId;
+    const { period, previous } = reportPeriod(q);
     const [cash] = (
       await this.db.execute<{ balance: number }>(sql`
         SELECT COALESCE(SUM(debit - credit), 0)::bigint AS balance
@@ -28,9 +30,7 @@ export class ReportsService {
     const activity = (
       await this.db.execute<{ day: string; transactions: number; sales: number }>(sql`
         WITH days AS (
-          SELECT generate_series(
-            (now() AT TIME ZONE ${TZ})::date - (${days}::int - 1),
-            (now() AT TIME ZONE ${TZ})::date, interval '1 day')::date AS day
+          SELECT generate_series(${period.from}::date, ${period.to}::date, interval '1 day')::date AS day
         )
         SELECT to_char(d.day, 'YYYY-MM-DD') AS day,
           COUNT(DISTINCT t.id) FILTER (WHERE t.type NOT IN ('REVERSAL', 'OPENING_STOCK', 'OPENING_CASH', 'OPENING_SAVING', 'STOCK_COUNT'))::int AS transactions,
@@ -106,14 +106,13 @@ export class ReportsService {
         ORDER BY r.created_at DESC LIMIT 20`)
     ).rows;
 
-    // Sales in the window just before this one, for an honest "compared with" figure.
+    // Sales in the window this one is compared with, for an honest "compared with" figure.
     const [prev] = (
       await this.db.execute<{ sales: number }>(sql`
         SELECT COALESCE(SUM(jl.credit - jl.debit), 0)::bigint AS sales
         FROM journal_lines jl JOIN transactions t ON t.id = jl.transaction_id
         WHERE jl.cooperative_id = ${coop} AND jl.account = 'PENJUALAN'
-          AND (t.occurred_at AT TIME ZONE ${TZ})::date
-              BETWEEN (now() AT TIME ZONE ${TZ})::date - (2 * ${days}::int - 1) AND (now() AT TIME ZONE ${TZ})::date - ${days}::int`)
+          AND (t.occurred_at AT TIME ZONE ${TZ})::date BETWEEN ${previous.from}::date AND ${previous.to}::date`)
     ).rows;
 
     // Cash movement in the window, by what caused it. A reversal counts against the kind it cancels.
@@ -125,7 +124,7 @@ export class ReportsService {
         JOIN transactions t ON t.id = jl.transaction_id
         LEFT JOIN transactions o ON o.id = t.reverses_id
         WHERE jl.cooperative_id = ${coop} AND jl.account = 'KAS' AND COALESCE(o.type, t.type) <> 'OPENING_CASH'
-          AND (t.occurred_at AT TIME ZONE ${TZ})::date >= (now() AT TIME ZONE ${TZ})::date - (${days}::int - 1)
+          AND (t.occurred_at AT TIME ZONE ${TZ})::date BETWEEN ${period.from}::date AND ${period.to}::date
         GROUP BY 1 ORDER BY 2 DESC`)
     ).rows;
 
@@ -138,7 +137,7 @@ export class ReportsService {
         LEFT JOIN transactions o ON o.id = t.reverses_id
         JOIN products p ON p.id = sm.product_id
         WHERE sm.cooperative_id = ${coop} AND COALESCE(o.type, t.type) = 'SALE'
-          AND (t.occurred_at AT TIME ZONE ${TZ})::date >= (now() AT TIME ZONE ${TZ})::date - (${days}::int - 1)
+          AND (t.occurred_at AT TIME ZONE ${TZ})::date BETWEEN ${period.from}::date AND ${period.to}::date
         GROUP BY p.id HAVING SUM(-sm.qty_delta) > 0
         ORDER BY qty DESC, p.name LIMIT 5`)
     ).rows;
@@ -151,7 +150,9 @@ export class ReportsService {
     return {
       cashBalance: cash?.balance ?? 0,
       activeDays: activity.filter((d) => d.transactions > 0).length,
-      periodDays: days,
+      periodDays: daysIn(period),
+      month: q.month ?? null,
+      previous,
       activity: activity.map((d) => ({
         day: d.day, transactions: d.transactions, sales: Number(d.sales),
       })),

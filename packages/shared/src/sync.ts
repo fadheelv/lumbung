@@ -64,8 +64,14 @@ export const SyncedTransactionDto = z.object({
    * `counted` what was on the shelf (counts only). Absent for other types and older servers.
    */
   stockLines: z.array(z.object({ productId: z.string().uuid(), qty: z.number().int(), counted: z.number().int().optional() })).optional(),
-  /** Why a STOCK_COUNT differed from the book. */
+  /** What was sold or bought, at the price of that moment (SALE and PURCHASE only). */
+  lines: z.array(z.object({ productId: z.string().uuid(), qty: z.number().int(), price: z.number().int() })).optional(),
+  /** What an EXPENSE was for. */
+  category: z.string().optional(),
+  /** Why a STOCK_COUNT differed from the book, or why a REVERSAL was made. */
   reason: z.string().optional(),
+  /** Free text the person who recorded it added. */
+  note: z.string().optional(),
 });
 export type SyncedTransactionDto = z.infer<typeof SyncedTransactionDto>;
 
@@ -73,6 +79,8 @@ export const SyncPullResponse = z.object({
   /** Pass back as `since` next time. Never derived from the device clock. */
   cursor: z.number().int(),
   hasMore: z.boolean(),
+  /** This server sends `lines`, `category` and `note`. A device that synced before it did reads the history once more. */
+  details: z.boolean().optional(),
   transactions: z.array(SyncedTransactionDto),
   products: z.array(ProductDto),
   members: z.array(MemberDto),

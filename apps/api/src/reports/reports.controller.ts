@@ -4,8 +4,10 @@ import { CurrentUser, Roles, type AuthUser } from "../common/auth-user";
 import { ZodPipe } from "../common/zod.pipe";
 import { ReportsService } from "./reports.service";
 
-const DashboardQuery = z.object({ days: z.coerce.number().int().min(1).max(90).default(14) });
-const MonthQuery = z.object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "Format bulan YYYY-MM") });
+const Month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "Format bulan YYYY-MM");
+/** The last `days` days, or one calendar month when `month` is given. */
+const DashboardQuery = z.object({ days: z.coerce.number().int().min(1).max(90).default(14), month: Month.optional() });
+const MonthQuery = z.object({ month: Month });
 const AuditQuery = z.object({ limit: z.coerce.number().int().min(1).max(500).default(100) });
 
 @Controller()
@@ -15,7 +17,7 @@ export class ReportsController {
   @Roles("BENDAHARA", "KETUA")
   @Get("reports/dashboard")
   dashboard(@CurrentUser() user: AuthUser, @Query(new ZodPipe(DashboardQuery)) q: z.infer<typeof DashboardQuery>) {
-    return this.reports.dashboard(user, q.days);
+    return this.reports.dashboard(user, q);
   }
 
   @Roles("BENDAHARA", "KETUA")

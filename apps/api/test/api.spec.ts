@@ -255,6 +255,30 @@ describe("dashboard and reports", () => {
     expect(stock).toEqual({ [rice]: 17, [sugar]: 6 });
   });
 
+  it("covers one calendar month when asked, and nothing from outside it", async () => {
+    const M = await createCoop(app, db, "month");
+    const [rice, sugar] = M.productIds as [string, string];
+    const thisMonth = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 7);
+    const firstDay = new Date(`${thisMonth}-01T00:00:00+07:00`).getTime();
+    // Half an hour either side of midnight in Jakarta, so a UTC month would put them together.
+    const before = sale(rice, 2, 10_000, { occurredAt: new Date(firstDay - 30 * 60_000).toISOString() });
+    const inside = sale(sugar, 3, 10_000, { occurredAt: new Date(Math.min(firstDay + 30 * 60_000, Date.now())).toISOString() });
+    const pushed = await push(M.tokens.KASIR, [before, inside]).expect(200);
+    expect(pushed.body.results.map((r: { status: string }) => r.status)).toEqual(["created", "created"]);
+
+    const now = await get(M.tokens.KETUA, `/reports/dashboard?month=${thisMonth}`).expect(200);
+    expect(now.body).toMatchObject({ month: thisMonth, activeDays: 1, cashBalance: 50_000, cashByType: [{ type: "SALE", net: 30_000 }], topProducts: [{ id: sugar, qty: 3 }] });
+    expect(now.body.activity[0]).toMatchObject({ day: `${thisMonth}-01`, sales: 30_000 });
+
+    const last = new Date(firstDay - 86_400_000 + 7 * 3600_000).toISOString().slice(0, 7);
+    const prev = await get(M.tokens.KETUA, `/reports/dashboard?month=${last}`).expect(200);
+    expect(prev.body.activity.at(-1)).toMatchObject({ sales: 20_000 });
+    expect(prev.body.periodDays).toBe(prev.body.activity.length);
+    expect(prev.body.topProducts).toMatchObject([{ id: rice, qty: 2 }]);
+
+    await get(M.tokens.KETUA, "/reports/dashboard?month=2026-13").expect(400);
+  });
+
   it("exports a monthly CSV that Excel can open and that is safe from formula injection", async () => {
     await push(A.tokens.KASIR, [sale(A.productIds[0]!, 1, 15_000, { note: "=HYPERLINK(\"x\")" })]).expect(200);
     const now = new Date(Date.now() + 7 * 3600_000);
@@ -281,6 +305,31 @@ describe("dashboard and reports", () => {
     expect(entry.data.before.salePrice).toBe(15_000);
     expect(entry.data.after.salePrice).toBe(16_000);
     expect(entry.data.after.version).toBe(2);
+  });
+});
+
+describe("entry details in a pull", () => {
+  it("says what was sold, bought or paid for and why it was reversed, but not the raw payload", async () => {
+    const D = await createCoop(app, db, "details");
+    const [rice, sugar] = D.productIds as [string, string];
+    const at = new Date().toISOString();
+    const sold = { id: uuidv7(), type: "SALE", occurredAt: at, lines: [{ productId: rice, qty: 2, unitPrice: 15_000 }, { productId: sugar, qty: 1, unitPrice: 17_000 }] };
+    const bought = { id: uuidv7(), type: "PURCHASE", occurredAt: at, note: "Nota 12", lines: [{ productId: rice, qty: 5, unitCost: 12_000 }] };
+    const paid = { id: uuidv7(), type: "EXPENSE", occurredAt: at, category: "Listrik", amount: 50_000 };
+    const undone = { id: uuidv7(), type: "REVERSAL", occurredAt: at, reversesId: sold.id, reason: "salah input" };
+    const res = await push(D.tokens.BENDAHARA, [sold, bought, paid, undone]).expect(200);
+    expect(res.body.results.map((r: { status: string }) => r.status)).toEqual(["created", "created", "created", "created"]);
+
+    const { body } = await get(D.tokens.BENDAHARA, "/sync/pull?since=0&limit=10").expect(200);
+    expect(body.details).toBe(true);
+    expect(body.transactions).toMatchObject([
+      { id: sold.id, lines: [{ productId: rice, qty: 2, price: 15_000 }, { productId: sugar, qty: 1, price: 17_000 }] },
+      { id: bought.id, note: "Nota 12", lines: [{ productId: rice, qty: 5, price: 12_000 }] },
+      { id: paid.id, category: "Listrik" },
+      { id: undone.id, reason: "salah input" },
+    ]);
+    for (const t of body.transactions) expect(t).not.toHaveProperty("payload");
+    expect(body.transactions[2]).not.toHaveProperty("lines");
   });
 });
 
