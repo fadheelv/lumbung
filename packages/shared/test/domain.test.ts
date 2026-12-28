@@ -61,6 +61,16 @@ describe("journal", () => {
     expect(canCreateTransaction("KETUA", "OPENING_STOCK")).toBe(false);
   });
 
+  it("opens savings against opening equity, never against cash", () => {
+    const lines = buildJournal({
+      id: uuidv7(), type: "OPENING_SAVING", occurredAt: now, memberId: M1, amounts: { POKOK: 100_000, WAJIB: 60_000, SUKARELA: 0 },
+    });
+    expect(lines).toEqual([
+      { account: "MODAL_AWAL", debit: 160_000, credit: 0 },
+      { account: "SIMPANAN_ANGGOTA", debit: 0, credit: 160_000, memberId: M1 },
+    ]);
+  });
+
   it("produces balanced journals for every transaction type", () => {
     const all: BaseTransactionInput[] = [
       sale,
@@ -68,6 +78,8 @@ describe("journal", () => {
       { id: uuidv7(), type: "SAVING_DEPOSIT", occurredAt: now, memberId: M1, savingType: "POKOK", amount: 100_000 },
       { id: uuidv7(), type: "SAVING_WITHDRAWAL", occurredAt: now, memberId: M1, savingType: "SUKARELA", amount: 5_000 },
       { id: uuidv7(), type: "EXPENSE", occurredAt: now, category: "Listrik", amount: 75_000 },
+      { id: uuidv7(), type: "OPENING_CASH", occurredAt: now, amount: 2_000_000 },
+      { id: uuidv7(), type: "OPENING_SAVING", occurredAt: now, memberId: M1, amounts: { POKOK: 100_000, WAJIB: 0, SUKARELA: 25_000 } },
     ];
     for (const tx of all) expect(() => assertBalanced(buildJournal(tx))).not.toThrow();
   });

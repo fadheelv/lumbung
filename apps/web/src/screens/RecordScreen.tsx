@@ -1,20 +1,37 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
-import { ACCOUNTS, buildJournal, buildStockMovements, type BaseTransactionInput, type SavingType, type SyncedTransactionDto } from "@lumbung/shared";
+import { ACCOUNTS, buildJournal, buildStockMovements, type BaseTransactionInput, type SavingType, type SyncedTransactionDto, transactionTotal } from "@lumbung/shared";
 import { db } from "../lib/db";
 import { engine } from "../lib/api";
 import { parseRupiah, rp, when } from "../lib/format";
 import { Button, Card, CardTitle, Field, Input, Money, Segmented, Select, TotalLine } from "../components/ui";
 import { useToast } from "../components/Toast";
 
-type Kind = "PURCHASE" | "SAVING_DEPOSIT" | "SAVING_WITHDRAWAL" | "EXPENSE" | "OPENING_STOCK";
+type Kind = "PURCHASE" | "SAVING_DEPOSIT" | "SAVING_WITHDRAWAL" | "EXPENSE" | "OPENING_CASH" | "OPENING_SAVING" | "OPENING_STOCK";
+type Tab = Exclude<Kind, `OPENING_${string}`> | "OPENING";
 const KINDS: { value: Kind; label: string; hint: string }[] = [
   { value: "PURCHASE", label: "Pembelian", hint: "Barang masuk dari pemasok." },
   { value: "SAVING_DEPOSIT", label: "Setor simpanan", hint: "Anggota menyetor uang ke koperasi." },
   { value: "SAVING_WITHDRAWAL", label: "Tarik simpanan", hint: "Anggota mengambil sebagian simpanannya." },
   { value: "EXPENSE", label: "Pengeluaran", hint: "Biaya operasional toko." },
+  { value: "OPENING_CASH", label: "Saldo awal kas", hint: "Semua uang kas sebelum catatan pertama di Lumbung, termasuk uang simpanan anggota. Cukup sekali." },
+  { value: "OPENING_SAVING", label: "Simpanan awal", hint: "Simpanan anggota sebelum pakai Lumbung. Sekali per anggota. Kas tidak bertambah, karena uangnya sudah ikut di saldo awal kas." },
   { value: "OPENING_STOCK", label: "Stok awal", hint: "Barang yang sudah ada sebelum pakai Lumbung. Sekali per produk, kas tidak berubah." },
 ];
+/** The three one-time entries share one tab: they are done in the first week, then hardly ever again. */
+const TABS: { value: Tab; label: string }[] = [
+  ...KINDS.filter((k): k is (typeof KINDS)[number] & { value: Exclude<Tab, "OPENING"> } => !k.value.startsWith("OPENING_")),
+  { value: "OPENING", label: "Data awal" },
+];
+const OPENINGS: { value: Kind; label: string }[] = [
+  { value: "OPENING_CASH", label: "Kas" },
+  { value: "OPENING_SAVING", label: "Simpanan anggota" },
+  { value: "OPENING_STOCK", label: "Stok" },
+];
+const SAVING_TYPES: { value: SavingType; label: string }[] = [
+  { value: "POKOK", label: "Pokok" }, { value: "WAJIB", label: "Wajib" }, { value: "SUKARELA", label: "Sukarela" },
+];
+const NO_SAVINGS: Record<SavingType, string> = { POKOK: "", WAJIB: "", SUKARELA: "" };
 const EXPENSE_PRESETS = ["Listrik", "Transport", "Alat tulis", "Kebersihan", "Air"];
 
 export function RecordScreen() {
@@ -29,16 +46,25 @@ export function RecordScreen() {
   const [amount, setAmount] = useState("");
   const [category, setCategory] = useState("");
   const [note, setNote] = useState("");
+  const [savings, setSavings] = useState(NO_SAVINGS);
 
   const recent = useLiveQuery(
     () => db.transactions.orderBy("serverSeq").reverse().filter((t) => t.type === kind).limit(6).toArray(),
     [kind],
   );
-  // Counted already, or waiting in the outbox. The server refuses a second one anyway; this saves the round trip.
+  // Entered already (products, members, and "cash"), or waiting in the outbox. The server refuses a second one anyway; this saves the round trip.
   const counted = useLiveQuery(async () => {
     const ids = new Set<string>();
-    await db.transactions.filter((t) => t.type === "OPENING_STOCK" && !t.reversedById).each((t) => t.stockLines?.forEach((l) => ids.add(l.productId)));
-    await db.outbox.each((o) => { if (o.payload.type === "OPENING_STOCK") o.payload.lines.forEach((l) => ids.add(l.productId)); });
+    await db.transactions.filter((t) => t.type.startsWith("OPENING_") && !t.reversedById).each((t) => {
+      if (t.type === "OPENING_CASH") ids.add("cash");
+      if (t.type === "OPENING_SAVING" && t.memberId) ids.add(t.memberId);
+      t.stockLines?.forEach((l) => ids.add(l.productId));
+    });
+    await db.outbox.each(({ payload: p }) => {
+      if (p.type === "OPENING_CASH") ids.add("cash");
+      if (p.type === "OPENING_SAVING") ids.add(p.memberId);
+      if (p.type === "OPENING_STOCK") p.lines.forEach((l) => ids.add(l.productId));
+    });
     return ids;
   }, []);
   const stockText = (t: SyncedTransactionDto) =>
@@ -49,8 +75,19 @@ export function RecordScreen() {
   const money = parseRupiah(amount);
   const quantity = Math.max(0, Math.floor(Number(qty) || 0));
   const product = products?.find((p) => p.id === productId);
-  const valid = opening ? !!productId && quantity > 0 && !counted?.has(productId) : money > 0 &&
-    (kind === "PURCHASE" ? !!productId && quantity > 0 : kind === "EXPENSE" ? category.trim().length > 0 : !!memberId);
+  const amounts = { POKOK: parseRupiah(savings.POKOK), WAJIB: parseRupiah(savings.WAJIB), SUKARELA: parseRupiah(savings.SUKARELA) };
+  const savingsTotal = amounts.POKOK + amounts.WAJIB + amounts.SUKARELA;
+  const cashDone = kind === "OPENING_CASH" && !!counted?.has("cash");
+  const VALID: Record<Kind, boolean> = {
+    PURCHASE: money > 0 && !!productId && quantity > 0,
+    EXPENSE: money > 0 && category.trim().length > 0,
+    SAVING_DEPOSIT: money > 0 && !!memberId,
+    SAVING_WITHDRAWAL: money > 0 && !!memberId,
+    OPENING_CASH: money > 0 && !cashDone,
+    OPENING_SAVING: savingsTotal > 0 && !!memberId && !counted?.has(memberId),
+    OPENING_STOCK: !!productId && quantity > 0 && !counted?.has(productId),
+  };
+  const valid = VALID[kind];
 
   /** The transaction as it would be recorded. Also drives the ledger preview, from the same rules the server uses. */
   const draft = useMemo((): BaseTransactionInput | null => {
@@ -58,9 +95,13 @@ export function RecordScreen() {
     const base = { id: "00000000-0000-7000-8000-000000000000", occurredAt: new Date().toISOString(), ...(note.trim() ? { note: note.trim() } : {}) };
     if (kind === "PURCHASE") return { ...base, type: "PURCHASE", lines: [{ productId, qty: quantity, unitCost: money }] };
     if (kind === "OPENING_STOCK") return { ...base, type: "OPENING_STOCK", lines: [{ productId, qty: quantity }] };
+    if (kind === "OPENING_CASH") return { ...base, type: "OPENING_CASH", amount: money };
+    if (kind === "OPENING_SAVING") return { ...base, type: "OPENING_SAVING", memberId, amounts };
     if (kind === "EXPENSE") return { ...base, type: "EXPENSE", category: category.trim(), amount: money };
     return { ...base, type: kind, memberId, savingType, amount: money };
-  }, [valid, kind, productId, quantity, money, category, memberId, savingType, note]);
+    // amounts is rebuilt every render; savings is what it comes from
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [valid, kind, productId, quantity, money, category, memberId, savingType, note, savings]);
 
   const journal = draft ? buildJournal(draft) : [];
   const stock = draft ? buildStockMovements(draft) : [];
@@ -70,8 +111,9 @@ export function RecordScreen() {
     if (!draft) return;
     const { id: _placeholder, occurredAt: _now, ...body } = draft;
     await engine.record(body as Parameters<typeof engine.record>[0]);
-    toast(opening ? `Stok awal ${product?.name} ${quantity} ${product?.unit} tersimpan` : `${KINDS.find((k) => k.value === kind)!.label} ${rp(kind === "PURCHASE" ? money * quantity : money)} tersimpan`);
+    toast(opening ? `Stok awal ${product?.name} ${quantity} ${product?.unit} tersimpan` : `${KINDS.find((k) => k.value === kind)!.label} ${rp(transactionTotal(draft))} tersimpan`);
     if (opening) setProductId("");
+    if (kind === "OPENING_SAVING") { setMemberId(""); setSavings(NO_SAVINGS); }
     setAmount("");
     setNote("");
     setQty("1");
@@ -83,7 +125,11 @@ export function RecordScreen() {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <Segmented label="Jenis catatan" value={kind} options={KINDS} onChange={(k) => setKind(k)} />
+        <Segmented<Tab>
+          label="Jenis catatan" value={kind.startsWith("OPENING_") ? "OPENING" : (kind as Tab)} options={TABS}
+          onChange={(t) => setKind(t === "OPENING" ? "OPENING_CASH" : t)}
+        />
+        {kind.startsWith("OPENING_") && <Segmented label="Data awal" value={kind} options={OPENINGS} onChange={setKind} />}
         <p className="text-sm text-muted">{label.hint}</p>
       </div>
 
@@ -105,6 +151,28 @@ export function RecordScreen() {
                   <Field label={`Jumlah${product ? ` (${product.unit})` : ""}`} hint={product && typeof product.stock === "number" ? `Stok sekarang ${product.stock} ${product.unit}` : undefined}>
                     <Input inputMode="numeric" value={qty} onChange={(e) => setQty(e.target.value.replace(/\D/g, ""))} />
                   </Field>
+                </>
+              )}
+              {kind === "OPENING_SAVING" && (
+                <>
+                  <div className="sm:col-span-2">
+                    <Field label="Anggota" hint={counted?.has(memberId) ? "Simpanan awal anggota ini sudah diisi. Kalau salah, batalkan dulu di Riwayat." : undefined}>
+                      <Select value={memberId} onChange={(e) => setMemberId(e.target.value)} required>
+                        <option value="">Pilih anggota</option>
+                        {members?.map((m) => {
+                          const done = !!counted?.has(m.id);
+                          return <option key={m.id} value={m.id} disabled={done}>{m.name} ({done ? "sudah diisi" : m.memberNo})</option>;
+                        })}
+                      </Select>
+                    </Field>
+                  </div>
+                  <div className="grid gap-4 sm:col-span-2 sm:grid-cols-3">
+                    {SAVING_TYPES.map((s) => (
+                      <Field key={s.value} label={`Simpanan ${s.label.toLowerCase()}`}>
+                        <Input inputMode="numeric" value={savings[s.value] ? rp(amounts[s.value]) : ""} onChange={(e) => setSavings((v) => ({ ...v, [s.value]: e.target.value }))} placeholder="Rp0" className="font-semibold" />
+                      </Field>
+                    ))}
+                  </div>
                 </>
               )}
               {(kind === "SAVING_DEPOSIT" || kind === "SAVING_WITHDRAWAL") && (
@@ -141,13 +209,14 @@ export function RecordScreen() {
                   </div>
                 </div>
               )}
-              {!opening && <Field
+              {!opening && kind !== "OPENING_SAVING" && <Field
                 label={kind === "PURCHASE" ? "Harga beli per satuan" : "Jumlah uang"}
-                hint={kind === "PURCHASE" && product ? `Harga jual sekarang ${rp(product.salePrice)} / ${product.unit}` : undefined}
+                hint={cashDone ? "Saldo awal kas sudah diisi. Kalau salah, batalkan dulu di Riwayat."
+                  : kind === "PURCHASE" && product ? `Harga jual sekarang ${rp(product.salePrice)} / ${product.unit}` : undefined}
               >
-                <Input inputMode="numeric" value={amount ? rp(money) : ""} onChange={(e) => setAmount(e.target.value)} placeholder="Rp0" className="font-semibold" />
+                <Input inputMode="numeric" disabled={cashDone} value={amount ? rp(money) : ""} onChange={(e) => setAmount(e.target.value)} placeholder="Rp0" className="font-semibold" />
               </Field>}
-              <Field label="Catatan" hint={opening ? "Boleh kosong. Misalnya siapa yang menghitung." : "Boleh kosong. Misalnya nama pemasok atau nomor nota."}>
+              <Field label="Catatan" hint={kind.startsWith("OPENING_") ? "Boleh kosong. Misalnya siapa yang menghitung." : "Boleh kosong. Misalnya nama pemasok atau nomor nota."}>
                 <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} />
               </Field>
             </div>
@@ -185,12 +254,12 @@ export function RecordScreen() {
                   <tbody>
                     {journal.map((l, i) => (
                       <tr key={i}>
-                        <td className={`whitespace-nowrap py-1.5 ${l.credit ? "pl-4" : ""}`}>
+                        <td className={`py-1.5 pr-2 ${l.credit ? "pl-3" : ""}`}>
                           {ACCOUNTS[l.account].name}
-                          <span className="ml-1.5 text-xs text-muted">{ACCOUNTS[l.account].code}</span>
+                          {" "}<span className="text-xs text-muted">{ACCOUNTS[l.account].code}</span>
                         </td>
-                        <td className="py-1.5 text-right tabular-nums">{l.debit ? rp(l.debit) : ""}</td>
-                        <td className="py-1.5 text-right tabular-nums">{l.credit ? rp(l.credit) : ""}</td>
+                        <td className="py-1.5 text-right align-top tabular-nums">{l.debit ? rp(l.debit) : ""}</td>
+                        <td className="py-1.5 pl-2 text-right align-top tabular-nums">{l.credit ? rp(l.credit) : ""}</td>
                       </tr>
                     ))}
                   </tbody>

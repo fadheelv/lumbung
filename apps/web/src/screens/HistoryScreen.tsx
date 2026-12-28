@@ -9,19 +9,19 @@ import { Badge, Button, Card, CardTitle, Empty, Money, Segmented, Skeleton } fro
 import { ReasonDialog } from "../components/Dialog";
 import { useToast } from "../components/Toast";
 
-type Filter = "ALL" | "SALE" | "PURCHASE" | "SAVINGS" | "EXPENSE" | "OPENING_STOCK" | "REVERSAL";
+type Filter = "ALL" | "SALE" | "PURCHASE" | "SAVINGS" | "EXPENSE" | "OPENING" | "REVERSAL";
 const FILTERS: { value: Filter; label: string; match: (t: string) => boolean }[] = [
   { value: "ALL", label: "Semua", match: () => true },
   { value: "SALE", label: "Penjualan", match: (t) => t === "SALE" },
   { value: "PURCHASE", label: "Pembelian", match: (t) => t === "PURCHASE" },
   { value: "SAVINGS", label: "Simpanan", match: (t) => t === "SAVING_DEPOSIT" || t === "SAVING_WITHDRAWAL" },
   { value: "EXPENSE", label: "Pengeluaran", match: (t) => t === "EXPENSE" },
-  { value: "OPENING_STOCK", label: "Stok awal", match: (t) => t === "OPENING_STOCK" },
+  { value: "OPENING", label: "Data awal", match: (t) => t.startsWith("OPENING_") },
   { value: "REVERSAL", label: "Pembatalan", match: (t) => t === "REVERSAL" },
 ];
 
 /** +1 when cash comes in, -1 when it goes out, 0 when no money moves. A reversal moves cash against the kind it cancels. */
-const CASH_SIGN: Record<string, 1 | 0 | -1> = { OPENING_STOCK: 0, SALE: 1, SAVING_DEPOSIT: 1, PURCHASE: -1, SAVING_WITHDRAWAL: -1, EXPENSE: -1 };
+const CASH_SIGN: Record<string, 1 | 0 | -1> = { OPENING_CASH: 1, OPENING_SAVING: 0, OPENING_STOCK: 0, SALE: 1, SAVING_DEPOSIT: 1, PURCHASE: -1, SAVING_WITHDRAWAL: -1, EXPENSE: -1 };
 
 const dayLabel = new Intl.DateTimeFormat("id-ID", { weekday: "long", day: "numeric", month: "long", timeZone: "Asia/Jakarta" });
 const timeLabel = new Intl.DateTimeFormat("id-ID", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Jakarta" });
@@ -59,7 +59,7 @@ export function HistoryScreen({ role }: { role: Role }) {
   };
 
   const counts = useMemo(() => {
-    const c: Record<Filter, number> = { ALL: 0, SALE: 0, PURCHASE: 0, SAVINGS: 0, EXPENSE: 0, OPENING_STOCK: 0, REVERSAL: 0 };
+    const c: Record<Filter, number> = { ALL: 0, SALE: 0, PURCHASE: 0, SAVINGS: 0, EXPENSE: 0, OPENING: 0, REVERSAL: 0 };
     for (const t of synced ?? []) for (const f of FILTERS) if (f.match(t.type)) c[f.value]++;
     return c;
   }, [synced]);
@@ -78,7 +78,11 @@ export function HistoryScreen({ role }: { role: Role }) {
     return [...groups].map(([key, rows]) => {
       let cashIn = 0;
       let cashOut = 0;
-      for (const t of rows) (signOf(t) > 0 ? (cashIn += t.total) : (cashOut += t.total)); // zero-sign rows have a zero total
+      for (const t of rows) {
+        const sign = signOf(t);
+        if (sign > 0) cashIn += t.total;
+        if (sign < 0) cashOut += t.total;
+      }
       return { key, label: dayLabel.format(new Date(rows[0]!.occurredAt)), rows, cashIn, cashOut };
     });
     // signOf only depends on byId, which follows synced
@@ -170,6 +174,7 @@ export function HistoryScreen({ role }: { role: Role }) {
                     const original = t.reversesId ? byId.get(t.reversesId) : undefined;
                     const detail = isReversal
                       ? original ? `membatalkan ${TYPE_LABEL[original.type as keyof typeof TYPE_LABEL]?.toLowerCase()} no. ${original.serverSeq}` : "membatalkan transaksi lama"
+                      : t.type === "OPENING_SAVING" ? `${memberName.get(t.memberId!) ?? "anggota"} ${rp(t.total)}`
                       : t.memberId ? memberName.get(t.memberId) : stockText(t.stockLines);
                     const amount = <Money className={`font-semibold ${reversed ? "text-muted line-through decoration-muted/50" : ""}`}>{rp(t.total)}</Money>;
                     return (

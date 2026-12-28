@@ -46,6 +46,22 @@ export const OpeningStockInput = Base.extend({
     .max(100),
 });
 
+/** Cash already in the drawer on day one. Allowed once per cooperative (reverse it to enter it again). */
+export const OpeningCashInput = Base.extend({
+  type: z.literal("OPENING_CASH"),
+  amount: PositiveRupiah,
+});
+
+/**
+ * Savings a member already had on day one. That money is part of the opening cash, so this moves no cash:
+ * it only says how much of it belongs to the member. Allowed once per member.
+ */
+export const OpeningSavingInput = Base.extend({
+  type: z.literal("OPENING_SAVING"),
+  memberId: Id,
+  amounts: z.object({ POKOK: Rupiah.nonnegative(), WAJIB: Rupiah.nonnegative(), SUKARELA: Rupiah.nonnegative() }),
+});
+
 export const SavingDepositInput = Base.extend({
   type: z.literal("SAVING_DEPOSIT"),
   memberId: Id,
@@ -80,6 +96,8 @@ export const TransactionInput = z.discriminatedUnion("type", [
   ExpenseInput,
   ReversalInput,
   OpeningStockInput,
+  OpeningCashInput,
+  OpeningSavingInput,
 ]);
 export type TransactionInput = z.infer<typeof TransactionInput>;
 export type TransactionType = TransactionInput["type"];
@@ -91,6 +109,8 @@ export const TRANSACTION_TYPES = [
   "EXPENSE",
   "REVERSAL",
   "OPENING_STOCK",
+  "OPENING_CASH",
+  "OPENING_SAVING",
 ] as const satisfies readonly TransactionType[];
 
 /** Any transaction that is not itself a reversal. */
@@ -104,6 +124,8 @@ export function transactionTotal(tx: BaseTransactionInput): number {
       return tx.lines.reduce((sum, l) => sum + l.qty * l.unitCost, 0);
     case "OPENING_STOCK":
       return 0;
+    case "OPENING_SAVING":
+      return tx.amounts.POKOK + tx.amounts.WAJIB + tx.amounts.SUKARELA;
     default:
       return tx.amount;
   }

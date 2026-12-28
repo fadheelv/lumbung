@@ -26,21 +26,19 @@ export class ReportsService {
     ).rows;
 
     const activity = (
-      await this.db.execute<{ day: string; transactions: number; sales: number; cash_in: number; cash_out: number }>(sql`
+      await this.db.execute<{ day: string; transactions: number; sales: number }>(sql`
         WITH days AS (
           SELECT generate_series(
             (now() AT TIME ZONE ${TZ})::date - (${days}::int - 1),
             (now() AT TIME ZONE ${TZ})::date, interval '1 day')::date AS day
         )
         SELECT to_char(d.day, 'YYYY-MM-DD') AS day,
-          COUNT(DISTINCT t.id) FILTER (WHERE t.type NOT IN ('REVERSAL', 'OPENING_STOCK'))::int AS transactions,
-          COALESCE(SUM(jl.credit - jl.debit) FILTER (WHERE jl.account = 'PENJUALAN'), 0)::bigint AS sales,
-          COALESCE(SUM(jl.debit) FILTER (WHERE jl.account = 'KAS'), 0)::bigint AS cash_in,
-          COALESCE(SUM(jl.credit) FILTER (WHERE jl.account = 'KAS'), 0)::bigint AS cash_out
+          COUNT(DISTINCT t.id) FILTER (WHERE t.type NOT IN ('REVERSAL', 'OPENING_STOCK', 'OPENING_CASH', 'OPENING_SAVING'))::int AS transactions,
+          COALESCE(SUM(jl.credit - jl.debit), 0)::bigint AS sales
         FROM days d
         LEFT JOIN transactions t
           ON t.cooperative_id = ${coop} AND (t.occurred_at AT TIME ZONE ${TZ})::date = d.day
-        LEFT JOIN journal_lines jl ON jl.transaction_id = t.id AND jl.account IN ('PENJUALAN', 'KAS')
+        LEFT JOIN journal_lines jl ON jl.transaction_id = t.id AND jl.account = 'PENJUALAN'
         GROUP BY d.day ORDER BY d.day`)
     ).rows;
 
@@ -100,13 +98,14 @@ export class ReportsService {
     ).rows;
 
     // Cash movement in the window, by what caused it. A reversal counts against the kind it cancels.
+    // Opening cash is where the book starts, not money that came in.
     const cashByType = (
       await this.db.execute<{ type: string; net: number }>(sql`
         SELECT COALESCE(o.type, t.type) AS type, SUM(jl.debit - jl.credit)::bigint AS net
         FROM journal_lines jl
         JOIN transactions t ON t.id = jl.transaction_id
         LEFT JOIN transactions o ON o.id = t.reverses_id
-        WHERE jl.cooperative_id = ${coop} AND jl.account = 'KAS'
+        WHERE jl.cooperative_id = ${coop} AND jl.account = 'KAS' AND COALESCE(o.type, t.type) <> 'OPENING_CASH'
           AND (t.occurred_at AT TIME ZONE ${TZ})::date >= (now() AT TIME ZONE ${TZ})::date - (${days}::int - 1)
         GROUP BY 1 ORDER BY 2 DESC`)
     ).rows;
@@ -135,7 +134,7 @@ export class ReportsService {
       activeDays: activity.filter((d) => d.transactions > 0).length,
       periodDays: days,
       activity: activity.map((d) => ({
-        day: d.day, transactions: d.transactions, sales: Number(d.sales), cashIn: Number(d.cash_in), cashOut: Number(d.cash_out),
+        day: d.day, transactions: d.transactions, sales: Number(d.sales),
       })),
       previousSales: prev?.sales ?? 0,
       cashByType: cashByType.map((r) => ({ type: r.type, net: Number(r.net) })),

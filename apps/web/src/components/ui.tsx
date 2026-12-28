@@ -34,7 +34,7 @@ export function Field({ label, hint, children }: { label: string; hint?: string;
 }
 
 const CONTROL =
-  "min-h-10 w-full rounded-lg border border-line bg-white px-3 text-[15px] outline-none transition-colors placeholder:text-muted/70 focus:border-brand focus:ring-3 focus:ring-brand/15";
+  "min-h-10 w-full rounded-lg border border-line bg-white px-3 text-[15px] outline-none transition-colors placeholder:text-muted/70 disabled:bg-ink/5 focus:border-brand focus:ring-3 focus:ring-brand/15";
 
 export function Input(props: InputHTMLAttributes<HTMLInputElement>) {
   return <input {...props} className={`${CONTROL} ${props.className ?? ""}`} />;

@@ -248,7 +248,7 @@ describe("dashboard and reports", () => {
     expect(res.body.previousSales).toBe(0);
     // Daily cash movement counts each journal side once, reversals included: 30k+40k+50k in, 240k+50k+5k out.
     const today = res.body.activity.at(-1);
-    expect(today).toMatchObject({ sales: 70_000, cashIn: 120_000, cashOut: 295_000, transactions: 5 });
+    expect(today).toMatchObject({ sales: 70_000, transactions: 5 });
 
     const pull = await get(C.tokens.KASIR, "/sync/pull?since=0").expect(200);
     const stock = Object.fromEntries(pull.body.products.map((p: { id: string; stock: number }) => [p.id, p.stock]));
@@ -330,6 +330,72 @@ describe("opening stock", () => {
     ]).expect(200);
     expect(res.body.results.map((r: { status: string }) => r.status)).toEqual(["created", "created"]);
     expect(await stockOf(E, sugar)).toBe(6);
+  });
+});
+
+describe("opening balances", () => {
+  const now = () => new Date().toISOString();
+  const cash = (amount: number) => ({ id: uuidv7(), type: "OPENING_CASH", occurredAt: now(), amount });
+  const savings = (memberId: string, POKOK: number, WAJIB = 0, SUKARELA = 0) =>
+    ({ id: uuidv7(), type: "OPENING_SAVING", occurredAt: now(), memberId, amounts: { POKOK, WAJIB, SUKARELA } });
+  const undo = (id: string) => ({ id: uuidv7(), type: "REVERSAL", occurredAt: now(), reversesId: id, reason: "salah hitung" });
+  const account = async (coopId: string, name: string) => {
+    const r = await db.execute<{ b: number }>(
+      sql`SELECT COALESCE(SUM(credit - debit), 0)::bigint AS b FROM journal_lines WHERE cooperative_id = ${coopId} AND account = ${name}::account`,
+    );
+    return Number(r.rows[0]!.b);
+  };
+  let F: Fixture;
+  beforeAll(async () => { F = await createCoop(app, db, "f"); });
+
+  it("starts the book with cash and savings, without counting the savings as extra cash", async () => {
+    const res = await push(F.tokens.BENDAHARA, [cash(2_000_000), savings(F.memberId, 100_000, 60_000)]).expect(200);
+    expect(res.body.results.map((r: { status: string }) => r.status)).toEqual(["created", "created"]);
+    expect(Number(await cashBalance(F.coopId))).toBe(2_000_000);
+    expect(await account(F.coopId, "SIMPANAN_ANGGOTA")).toBe(160_000);
+    expect(await account(F.coopId, "MODAL_AWAL")).toBe(1_840_000);
+    const list = await get(F.tokens.BENDAHARA, "/members").expect(200);
+    expect(Number(list.body[0].savingsBalance)).toBe(160_000);
+  });
+
+  it("keeps opening balances out of the cash flow and trading days, but in the monthly report", async () => {
+    const dash = await get(F.tokens.BENDAHARA, "/reports/dashboard").expect(200);
+    expect(dash.body).toMatchObject({ cashBalance: 2_000_000, activeDays: 0, cashByType: [] });
+    const month = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 7);
+    const csv = await get(F.tokens.BENDAHARA, `/reports/monthly.csv?month=${month}`).expect(200);
+    expect(csv.text).toContain('"Modal Awal","3100","160000","2000000"');
+  });
+
+  it("refuses cashiers, empty savings and members of another cooperative", async () => {
+    const G = await createCoop(app, db, "g");
+    const replies = [
+      await push(G.tokens.KASIR, [cash(1_000)]).expect(200),
+      await push(G.tokens.BENDAHARA, [savings(G.memberId, 0)]).expect(200),
+      await push(G.tokens.BENDAHARA, [savings(F.memberId, 5_000)]).expect(200),
+    ];
+    for (const r of replies) expect(r.body.results[0]).toMatchObject({ status: "rejected", permanent: true });
+    expect(Number(await cashBalance(G.coopId))).toBe(0);
+  });
+
+  it("accepts each once, even from two phones together, and again after a reversal", async () => {
+    const H = await createCoop(app, db, "h");
+    const tries = [cash(500_000), cash(500_000)];
+    const replies = await Promise.all(tries.map((t, i) => push(H.tokens.BENDAHARA, [t], `hp-${i}`).expect(200)));
+    const statuses = replies.map((r) => r.body.results[0].status);
+    expect([...statuses].sort()).toEqual(["created", "rejected"]);
+    expect(Number(await cashBalance(H.coopId))).toBe(500_000);
+
+    const saved = savings(H.memberId, 50_000);
+    const won = tries[statuses.indexOf("created")]!;
+    const res = await push(H.tokens.BENDAHARA, [
+      saved, savings(H.memberId, 50_000), undo(won.id), cash(450_000), undo(saved.id), savings(H.memberId, 70_000),
+    ]).expect(200);
+    expect(res.body.results.map((r: { status: string }) => r.status))
+      .toEqual(["created", "rejected", "created", "created", "created", "created"]);
+    expect(Number(await cashBalance(H.coopId))).toBe(450_000);
+    expect(await account(H.coopId, "SIMPANAN_ANGGOTA")).toBe(70_000);
+    const dash = await get(H.tokens.BENDAHARA, "/reports/dashboard").expect(200);
+    expect(dash.body.cashByType).toEqual([]);
   });
 });
 

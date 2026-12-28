@@ -24,6 +24,8 @@ export const transactionTypeEnum = pgEnum("transaction_type", [
   "EXPENSE",
   "REVERSAL",
   "OPENING_STOCK",
+  "OPENING_CASH",
+  "OPENING_SAVING",
 ]);
 export const accountEnum = pgEnum("account", [
   "KAS",
@@ -31,6 +33,7 @@ export const accountEnum = pgEnum("account", [
   "PENJUALAN",
   "PEMBELIAN",
   "BEBAN_OPERASIONAL",
+  "MODAL_AWAL",
 ]);
 
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();

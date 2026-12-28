@@ -162,7 +162,7 @@ function ProductForm({ row, all, onClose }: { row: ProductDto | null; all: Produ
   return (
     <FormDialog
       title={row ? "Ubah produk" : "Tambah produk"}
-      body={row ? "Harga baru berlaku untuk penjualan berikutnya. Catatan lama tidak berubah." : "Stok mulai dari nol. Isi lewat Catat: Stok awal kalau barangnya sudah ada, Pembelian kalau baru dibeli."}
+      body={row ? "Harga baru berlaku untuk penjualan berikutnya. Catatan lama tidak berubah." : "Stok mulai dari nol. Isi lewat Catat: Data awal kalau barangnya sudah ada, Pembelian kalau baru dibeli."}
       submitLabel={row ? "Simpan perubahan" : "Tambah produk"} valid={valid} onCancel={onClose}
       onSubmit={async () => {
         await catalog.saveProduct(row?.id ?? null, { name: name.trim(), unit: unit.trim(), salePrice, lowStockAt: Number(low), ...(row ? { active } : {}) });

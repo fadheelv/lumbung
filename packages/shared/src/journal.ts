@@ -8,6 +8,8 @@ import { transactionTotal } from "./transactions.js";
 export const ACCOUNTS = {
   KAS: { code: "1100", name: "Kas" },
   SIMPANAN_ANGGOTA: { code: "2100", name: "Simpanan Anggota" },
+  /** Opening balances only: cash on day one, less what members had saved. */
+  MODAL_AWAL: { code: "3100", name: "Modal Awal" },
   PENJUALAN: { code: "4100", name: "Penjualan" },
   PEMBELIAN: { code: "5100", name: "Pembelian Barang" },
   BEBAN_OPERASIONAL: { code: "5200", name: "Beban Operasional" },
@@ -70,6 +72,12 @@ export function buildJournal(tx: BaseTransactionInput): JournalLine[] {
       break;
     case "PURCHASE":
       lines = [dr("PEMBELIAN", total), cr("KAS", total)];
+      break;
+    case "OPENING_CASH":
+      lines = [dr("KAS", total), cr("MODAL_AWAL", total)];
+      break;
+    case "OPENING_SAVING":
+      lines = [dr("MODAL_AWAL", total), cr("SIMPANAN_ANGGOTA", total, tx.memberId)];
       break;
     case "SAVING_DEPOSIT":
       lines = [dr("KAS", total), cr("SIMPANAN_ANGGOTA", total, tx.memberId)];

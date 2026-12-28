@@ -191,6 +191,10 @@ export class SyncService {
       if (input.type === "OPENING_STOCK") {
         await this.assertNoOpeningStock(tx, coop, input.lines.map((l) => l.productId));
       }
+      if (input.type === "OPENING_CASH" || input.type === "OPENING_SAVING") {
+        if (total === 0) throw new DomainError("Saldo awal tidak boleh nol");
+        await this.assertNoOpeningBalance(tx, coop, input.type, memberId);
+      }
       journal = buildJournal(input);
       stock = buildStockMovements(input);
     }
@@ -263,6 +267,23 @@ export class SyncService {
       ));
     if (taken.length) {
       throw new DomainError(`Stok awal ${taken.map((r) => r.name).join(", ")} sudah pernah diisi. Batalkan dulu yang lama kalau salah.`);
+    }
+  }
+
+  /** One opening cash per cooperative, one opening saving per member. Race-free for the same reason as above. */
+  private async assertNoOpeningBalance(tx: DbTx, coop: string, type: "OPENING_CASH" | "OPENING_SAVING", memberId: string | null) {
+    const [taken] = await tx
+      .select({ id: transactions.id })
+      .from(transactions)
+      .where(and(
+        eq(transactions.cooperativeId, coop),
+        eq(transactions.type, type),
+        memberId ? eq(transactions.memberId, memberId) : undefined,
+        sql`NOT EXISTS (SELECT 1 FROM transactions r WHERE r.reverses_id = ${transactions.id})`,
+      ))
+      .limit(1);
+    if (taken) {
+      throw new DomainError(`${type === "OPENING_CASH" ? "Saldo awal kas" : "Simpanan awal anggota ini"} sudah pernah diisi. Batalkan dulu yang lama kalau salah.`);
     }
   }
 

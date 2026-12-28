@@ -10,6 +10,8 @@ export const TYPE_LABEL: Record<TransactionType, string> = {
   EXPENSE: "Pengeluaran",
   REVERSAL: "Pembatalan",
   OPENING_STOCK: "Stok awal",
+  OPENING_CASH: "Saldo awal kas",
+  OPENING_SAVING: "Simpanan awal",
 };
 
 const dt = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Jakarta" });
