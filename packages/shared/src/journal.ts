@@ -63,6 +63,8 @@ export function buildJournal(tx: BaseTransactionInput): JournalLine[] {
   if (total === 0) return [];
   let lines: JournalLine[];
   switch (tx.type) {
+    case "OPENING_STOCK":
+      return []; // quantities only, no cash moved
     case "SALE":
       lines = [dr("KAS", total), cr("PENJUALAN", total)];
       break;

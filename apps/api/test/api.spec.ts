@@ -284,6 +284,55 @@ describe("dashboard and reports", () => {
   });
 });
 
+describe("opening stock", () => {
+  const opening = (productId: string, qty: number) =>
+    ({ id: uuidv7(), type: "OPENING_STOCK", occurredAt: new Date().toISOString(), lines: [{ productId, qty }] });
+  const stockOf = async (f: Fixture, id: string) =>
+    (await get(f.tokens.KASIR, "/sync/pull?since=0&limit=1").expect(200)).body.products.find((p: { id: string }) => p.id === id).stock;
+  let E: Fixture;
+  beforeAll(async () => { E = await createCoop(app, db, "e"); });
+
+  it("fills the shelf without moving cash or counting as a trading day", async () => {
+    const [rice] = E.productIds as [string, string];
+    const tx = opening(rice, 12);
+    const first = await push(E.tokens.BENDAHARA, [tx]).expect(200);
+    expect(first.body.results[0].status).toBe("created");
+    const again = await push(E.tokens.BENDAHARA, [tx]).expect(200);
+    expect(again.body.results[0].status).toBe("duplicate");
+    expect(await stockOf(E, rice)).toBe(12);
+    expect(await cashBalance(E.coopId)).toBe(0);
+
+    const pull = await get(E.tokens.BENDAHARA, "/sync/pull?since=0&limit=10").expect(200);
+    expect(pull.body.transactions[0]).toMatchObject({ type: "OPENING_STOCK", total: 0, stockLines: [{ productId: rice, qty: 12 }] });
+    const dash = await get(E.tokens.BENDAHARA, "/reports/dashboard").expect(200);
+    expect(dash.body).toMatchObject({ cashBalance: 0, activeDays: 0 });
+  });
+
+  it("is refused for a cashier and for another cooperative's product", async () => {
+    const cashier = await push(E.tokens.KASIR, [opening(E.productIds[1]!, 5)]).expect(200);
+    const foreign = await push(E.tokens.BENDAHARA, [opening(A.productIds[0]!, 5)]).expect(200);
+    for (const res of [cashier, foreign]) expect(res.body.results[0]).toMatchObject({ status: "rejected", permanent: true });
+  });
+
+  it("counts a shelf once even when two phones send it together, and can be redone after a reversal", async () => {
+    const sugar = E.productIds[1]!;
+    const tries = [opening(sugar, 8), opening(sugar, 8)];
+    const replies = await Promise.all(tries.map((t, i) => push(E.tokens.BENDAHARA, [t], `hp-${i}`).expect(200)));
+    const statuses = replies.map((r) => r.body.results[0].status);
+    expect([...statuses].sort()).toEqual(["created", "rejected"]);
+    expect(await stockOf(E, sugar)).toBe(8);
+
+    const won = tries[statuses.indexOf("created")]!;
+    const redo = opening(sugar, 6);
+    const res = await push(E.tokens.BENDAHARA, [
+      { id: uuidv7(), type: "REVERSAL", occurredAt: new Date().toISOString(), reversesId: won.id, reason: "salah hitung" },
+      redo,
+    ]).expect(200);
+    expect(res.body.results.map((r: { status: string }) => r.status)).toEqual(["created", "created"]);
+    expect(await stockOf(E, sugar)).toBe(6);
+  });
+});
+
 describe("products and members", () => {
   const send = (method: "post" | "patch", token: string, path: string, body: object) =>
     api()[method](path).set("Authorization", `Bearer ${token}`).send(body);

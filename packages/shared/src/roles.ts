@@ -6,7 +6,7 @@ export type Role = z.infer<typeof Role>;
 
 const CAN_CREATE: Record<Role, readonly TransactionType[]> = {
   KASIR: ["SALE"],
-  BENDAHARA: ["SALE", "PURCHASE", "SAVING_DEPOSIT", "SAVING_WITHDRAWAL", "EXPENSE", "REVERSAL"],
+  BENDAHARA: ["SALE", "PURCHASE", "SAVING_DEPOSIT", "SAVING_WITHDRAWAL", "EXPENSE", "REVERSAL", "OPENING_STOCK"],
   KETUA: [],
 };
 

@@ -9,18 +9,19 @@ import { Badge, Button, Card, CardTitle, Empty, Money, Segmented, Skeleton } fro
 import { ReasonDialog } from "../components/Dialog";
 import { useToast } from "../components/Toast";
 
-type Filter = "ALL" | "SALE" | "PURCHASE" | "SAVINGS" | "EXPENSE" | "REVERSAL";
+type Filter = "ALL" | "SALE" | "PURCHASE" | "SAVINGS" | "EXPENSE" | "OPENING_STOCK" | "REVERSAL";
 const FILTERS: { value: Filter; label: string; match: (t: string) => boolean }[] = [
   { value: "ALL", label: "Semua", match: () => true },
   { value: "SALE", label: "Penjualan", match: (t) => t === "SALE" },
   { value: "PURCHASE", label: "Pembelian", match: (t) => t === "PURCHASE" },
   { value: "SAVINGS", label: "Simpanan", match: (t) => t === "SAVING_DEPOSIT" || t === "SAVING_WITHDRAWAL" },
   { value: "EXPENSE", label: "Pengeluaran", match: (t) => t === "EXPENSE" },
+  { value: "OPENING_STOCK", label: "Stok awal", match: (t) => t === "OPENING_STOCK" },
   { value: "REVERSAL", label: "Pembatalan", match: (t) => t === "REVERSAL" },
 ];
 
-/** +1 when cash comes in, -1 when it goes out. A reversal moves cash against the kind it cancels. */
-const CASH_SIGN: Record<string, 1 | -1> = { SALE: 1, SAVING_DEPOSIT: 1, PURCHASE: -1, SAVING_WITHDRAWAL: -1, EXPENSE: -1 };
+/** +1 when cash comes in, -1 when it goes out, 0 when no money moves. A reversal moves cash against the kind it cancels. */
+const CASH_SIGN: Record<string, 1 | 0 | -1> = { OPENING_STOCK: 0, SALE: 1, SAVING_DEPOSIT: 1, PURCHASE: -1, SAVING_WITHDRAWAL: -1, EXPENSE: -1 };
 
 const dayLabel = new Intl.DateTimeFormat("id-ID", { weekday: "long", day: "numeric", month: "long", timeZone: "Asia/Jakarta" });
 const timeLabel = new Intl.DateTimeFormat("id-ID", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Jakarta" });
@@ -40,19 +41,25 @@ export function HistoryScreen({ role }: { role: Role }) {
   const synced = useLiveQuery(() => db.transactions.orderBy("serverSeq").reverse().limit(limit).toArray(), [limit]);
   const totalCount = useLiveQuery(() => db.transactions.count(), [], 0);
   const members = useLiveQuery(() => db.members.toArray(), []);
+  const products = useLiveQuery(() => db.products.toArray(), []);
+  const stockText = (lines: { productId: string; qty: number }[] | undefined) =>
+    lines?.map((l) => {
+      const p = products?.find((x) => x.id === l.productId);
+      return p ? `${p.name} ${l.qty} ${p.unit}` : `${l.qty} barang`;
+    }).join(", ");
   const memberName = useMemo(() => new Map((members ?? []).map((m) => [m.id, m.name])), [members]);
 
   const pendingReversals = new Set((outbox ?? []).flatMap((o) => (o.payload.type === "REVERSAL" ? [o.payload.reversesId] : [])));
   const byId = useMemo(() => new Map((synced ?? []).map((t) => [t.id, t])), [synced]);
 
-  const signOf = (t: SyncedTransactionDto): 1 | -1 => {
+  const signOf = (t: SyncedTransactionDto): 1 | 0 | -1 => {
     if (t.type !== "REVERSAL") return CASH_SIGN[t.type] ?? -1;
     const original = t.reversesId ? byId.get(t.reversesId) : undefined;
-    return original ? (-(CASH_SIGN[original.type] ?? -1) as 1 | -1) : -1;
+    return original ? (-(CASH_SIGN[original.type] ?? -1) as 1 | 0 | -1) : -1;
   };
 
   const counts = useMemo(() => {
-    const c: Record<Filter, number> = { ALL: 0, SALE: 0, PURCHASE: 0, SAVINGS: 0, EXPENSE: 0, REVERSAL: 0 };
+    const c: Record<Filter, number> = { ALL: 0, SALE: 0, PURCHASE: 0, SAVINGS: 0, EXPENSE: 0, OPENING_STOCK: 0, REVERSAL: 0 };
     for (const t of synced ?? []) for (const f of FILTERS) if (f.match(t.type)) c[f.value]++;
     return c;
   }, [synced]);
@@ -71,7 +78,7 @@ export function HistoryScreen({ role }: { role: Role }) {
     return [...groups].map(([key, rows]) => {
       let cashIn = 0;
       let cashOut = 0;
-      for (const t of rows) (signOf(t) > 0 ? (cashIn += t.total) : (cashOut += t.total));
+      for (const t of rows) (signOf(t) > 0 ? (cashIn += t.total) : (cashOut += t.total)); // zero-sign rows have a zero total
       return { key, label: dayLabel.format(new Date(rows[0]!.occurredAt)), rows, cashIn, cashOut };
     });
     // signOf only depends on byId, which follows synced
@@ -101,7 +108,8 @@ export function HistoryScreen({ role }: { role: Role }) {
                     <p className="font-medium">{TYPE_LABEL[o.payload.type]} <span className="font-normal text-muted">{when(o.payload.occurredAt)}</span></p>
                     {rejected && <p className="mt-0.5 text-sm text-alert">Ditolak server: {o.error}</p>}
                   </div>
-                  {o.payload.type !== "REVERSAL" && <Money className="font-semibold">{rp(transactionTotal(o.payload))}</Money>}
+                  {o.payload.type === "OPENING_STOCK" && <span className="text-sm">{stockText(o.payload.lines)}</span>}
+                  {o.payload.type !== "REVERSAL" && o.payload.type !== "OPENING_STOCK" && <Money className="font-semibold">{rp(transactionTotal(o.payload))}</Money>}
                   {rejected ? (
                     <div className="flex items-center gap-1.5">
                       <Button variant="secondary" className="min-h-8 px-3 text-xs" onClick={() => retry(o.id)}>Kirim ulang</Button>
@@ -162,7 +170,7 @@ export function HistoryScreen({ role }: { role: Role }) {
                     const original = t.reversesId ? byId.get(t.reversesId) : undefined;
                     const detail = isReversal
                       ? original ? `membatalkan ${TYPE_LABEL[original.type as keyof typeof TYPE_LABEL]?.toLowerCase()} no. ${original.serverSeq}` : "membatalkan transaksi lama"
-                      : t.memberId ? memberName.get(t.memberId) : undefined;
+                      : t.memberId ? memberName.get(t.memberId) : stockText(t.stockLines);
                     const amount = <Money className={`font-semibold ${reversed ? "text-muted line-through decoration-muted/50" : ""}`}>{rp(t.total)}</Money>;
                     return (
                       <li key={t.id} className={`group grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-0.5 px-5 py-2.5 text-sm hover:bg-paper/50 ${COLS}`}>
@@ -205,12 +213,17 @@ export function HistoryScreen({ role }: { role: Role }) {
       <ReasonDialog
         open={!!reversing}
         title="Batalkan transaksi ini?"
-        body={reversing && (
+        body={reversing && (reversing.type === "OPENING_STOCK" ? (
+          <>
+            Stok awal {stockText(reversing.stockLines)} dikurangkan lagi dari stok. Kas tidak berubah.
+            Setelah itu stok awal produk ini bisa diisi ulang.
+          </>
+        ) : (
           <>
             {TYPE_LABEL[reversing.type as keyof typeof TYPE_LABEL]} {rp(reversing.total)} pada {when(reversing.occurredAt)} tidak dihapus.
             Buku akan mencatat pembatalan dengan nilai yang sama ke arah sebaliknya, lengkap dengan alasanmu.
           </>
-        )}
+        ))}
         confirmLabel="Catat pembatalan"
         onCancel={() => setReversing(null)}
         onConfirm={async (reason) => {

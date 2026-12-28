@@ -34,6 +34,18 @@ export const PurchaseInput = Base.extend({
     .max(100),
 });
 
+/**
+ * Goods already on the shelf when a cooperative starts using the app. Quantities only: no money moved, so
+ * it has no journal and a total of zero. Allowed once per product (reverse it to enter it again).
+ */
+export const OpeningStockInput = Base.extend({
+  type: z.literal("OPENING_STOCK"),
+  lines: z
+    .array(z.object({ productId: Id, qty: Qty }))
+    .min(1)
+    .max(100),
+});
+
 export const SavingDepositInput = Base.extend({
   type: z.literal("SAVING_DEPOSIT"),
   memberId: Id,
@@ -67,6 +79,7 @@ export const TransactionInput = z.discriminatedUnion("type", [
   SavingWithdrawalInput,
   ExpenseInput,
   ReversalInput,
+  OpeningStockInput,
 ]);
 export type TransactionInput = z.infer<typeof TransactionInput>;
 export type TransactionType = TransactionInput["type"];
@@ -77,6 +90,7 @@ export const TRANSACTION_TYPES = [
   "SAVING_WITHDRAWAL",
   "EXPENSE",
   "REVERSAL",
+  "OPENING_STOCK",
 ] as const satisfies readonly TransactionType[];
 
 /** Any transaction that is not itself a reversal. */
@@ -88,6 +102,8 @@ export function transactionTotal(tx: BaseTransactionInput): number {
       return tx.lines.reduce((sum, l) => sum + l.qty * l.unitPrice, 0);
     case "PURCHASE":
       return tx.lines.reduce((sum, l) => sum + l.qty * l.unitCost, 0);
+    case "OPENING_STOCK":
+      return 0;
     default:
       return tx.amount;
   }

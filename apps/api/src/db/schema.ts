@@ -23,6 +23,7 @@ export const transactionTypeEnum = pgEnum("transaction_type", [
   "SAVING_WITHDRAWAL",
   "EXPENSE",
   "REVERSAL",
+  "OPENING_STOCK",
 ]);
 export const accountEnum = pgEnum("account", [
   "KAS",

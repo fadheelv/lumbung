@@ -11,7 +11,7 @@ export function buildStockMovements(tx: BaseTransactionInput): StockMovement[] {
   const add = (productId: string, delta: number) =>
     byProduct.set(productId, (byProduct.get(productId) ?? 0) + delta);
   if (tx.type === "SALE") for (const l of tx.lines) add(l.productId, -l.qty);
-  if (tx.type === "PURCHASE") for (const l of tx.lines) add(l.productId, l.qty);
+  if (tx.type === "PURCHASE" || tx.type === "OPENING_STOCK") for (const l of tx.lines) add(l.productId, l.qty);
   return [...byProduct].map(([productId, qtyDelta]) => ({ productId, qtyDelta }));
 }
 

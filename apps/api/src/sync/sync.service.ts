@@ -185,8 +185,11 @@ export class SyncService {
         await this.assertMemberInCoop(tx, coop, input.memberId);
         memberId = input.memberId;
       }
-      if (input.type === "SALE" || input.type === "PURCHASE") {
+      if (input.type === "SALE" || input.type === "PURCHASE" || input.type === "OPENING_STOCK") {
         await this.assertProductsInCoop(tx, coop, input.lines.map((l) => l.productId));
+      }
+      if (input.type === "OPENING_STOCK") {
+        await this.assertNoOpeningStock(tx, coop, input.lines.map((l) => l.productId));
       }
       journal = buildJournal(input);
       stock = buildStockMovements(input);
@@ -245,6 +248,24 @@ export class SyncService {
     if (found.length !== unique.length) throw new DomainError("Ada produk yang tidak dikenal");
   }
 
+  /** Two phones entering the same shelf would double it. The per-cooperative lock makes this check race-free. */
+  private async assertNoOpeningStock(tx: DbTx, coop: string, productIds: string[]) {
+    const taken = await tx
+      .selectDistinct({ name: products.name })
+      .from(stockMovements)
+      .innerJoin(transactions, eq(transactions.id, stockMovements.transactionId))
+      .innerJoin(products, eq(products.id, stockMovements.productId))
+      .where(and(
+        eq(transactions.cooperativeId, coop),
+        eq(transactions.type, "OPENING_STOCK"),
+        inArray(stockMovements.productId, productIds),
+        sql`NOT EXISTS (SELECT 1 FROM transactions r WHERE r.reverses_id = ${transactions.id})`,
+      ));
+    if (taken.length) {
+      throw new DomainError(`Stok awal ${taken.map((r) => r.name).join(", ")} sudah pernah diisi. Batalkan dulu yang lama kalau salah.`);
+    }
+  }
+
   private async assertMemberInCoop(tx: DbTx, coop: string, memberId: string) {
     const [m] = await tx
       .select({ id: members.id })
@@ -281,6 +302,13 @@ export class SyncService {
           .from(transactions)
           .where(and(eq(transactions.cooperativeId, coop), inArray(transactions.reversesId, ids)))
       : [];
+    const openingIds = page.filter((r) => r.type === "OPENING_STOCK").map((r) => r.id);
+    const openingRows = openingIds.length
+      ? await this.db
+          .select({ transactionId: stockMovements.transactionId, productId: stockMovements.productId, qty: stockMovements.qtyDelta })
+          .from(stockMovements)
+          .where(and(eq(stockMovements.cooperativeId, coop), inArray(stockMovements.transactionId, openingIds)))
+      : [];
     const reversedBy = new Map(reversals.map((r) => [r.reversesId!, r.id]));
 
     const [productRows, memberRows, stockRows] = await Promise.all([
@@ -301,6 +329,9 @@ export class SyncService {
         ...r,
         occurredAt: r.occurredAt.toISOString(),
         reversedById: reversedBy.get(r.id) ?? null,
+        ...(r.type === "OPENING_STOCK"
+          ? { stockLines: openingRows.filter((l) => l.transactionId === r.id).map(({ productId, qty }) => ({ productId, qty })) }
+          : {}),
       })),
       products: productRows.map((p) => ({
         id: p.id, name: p.name, unit: p.unit, salePrice: p.salePrice, active: p.active, version: p.version,

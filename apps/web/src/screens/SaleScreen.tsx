@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { Minus, Plus, Search, X } from "lucide-react";
-import type { ProductDto } from "@lumbung/shared";
+import { buildStockMovements, type ProductDto } from "@lumbung/shared";
 import { db } from "../lib/db";
 import { engine } from "../lib/api";
 import { parseRupiah, rp } from "../lib/format";
@@ -31,8 +31,8 @@ function useLocalStock(products: ProductDto[] | undefined) {
     for (const p of products ?? []) if (typeof p.stock === "number") m.set(p.id, p.stock);
     for (const o of outbox ?? []) {
       const t = o.payload;
-      if (t.type !== "SALE" && t.type !== "PURCHASE") continue;
-      for (const l of t.lines) if (m.has(l.productId)) m.set(l.productId, m.get(l.productId)! + (t.type === "SALE" ? -l.qty : l.qty));
+      if (t.type === "REVERSAL") continue;
+      for (const s of buildStockMovements(t)) if (m.has(s.productId)) m.set(s.productId, m.get(s.productId)! + s.qtyDelta);
     }
     return m;
   }, [products, outbox]);

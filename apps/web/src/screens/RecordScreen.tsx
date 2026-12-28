@@ -1,18 +1,19 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
-import { ACCOUNTS, buildJournal, buildStockMovements, type BaseTransactionInput, type SavingType } from "@lumbung/shared";
+import { ACCOUNTS, buildJournal, buildStockMovements, type BaseTransactionInput, type SavingType, type SyncedTransactionDto } from "@lumbung/shared";
 import { db } from "../lib/db";
 import { engine } from "../lib/api";
 import { parseRupiah, rp, when } from "../lib/format";
 import { Button, Card, CardTitle, Field, Input, Money, Segmented, Select, TotalLine } from "../components/ui";
 import { useToast } from "../components/Toast";
 
-type Kind = "PURCHASE" | "SAVING_DEPOSIT" | "SAVING_WITHDRAWAL" | "EXPENSE";
+type Kind = "PURCHASE" | "SAVING_DEPOSIT" | "SAVING_WITHDRAWAL" | "EXPENSE" | "OPENING_STOCK";
 const KINDS: { value: Kind; label: string; hint: string }[] = [
   { value: "PURCHASE", label: "Pembelian", hint: "Barang masuk dari pemasok." },
   { value: "SAVING_DEPOSIT", label: "Setor simpanan", hint: "Anggota menyetor uang ke koperasi." },
   { value: "SAVING_WITHDRAWAL", label: "Tarik simpanan", hint: "Anggota mengambil sebagian simpanannya." },
   { value: "EXPENSE", label: "Pengeluaran", hint: "Biaya operasional toko." },
+  { value: "OPENING_STOCK", label: "Stok awal", hint: "Barang yang sudah ada sebelum pakai Lumbung. Sekali per produk, kas tidak berubah." },
 ];
 const EXPENSE_PRESETS = ["Listrik", "Transport", "Alat tulis", "Kebersihan", "Air"];
 
@@ -33,13 +34,22 @@ export function RecordScreen() {
     () => db.transactions.orderBy("serverSeq").reverse().filter((t) => t.type === kind).limit(6).toArray(),
     [kind],
   );
+  // Counted already, or waiting in the outbox. The server refuses a second one anyway; this saves the round trip.
+  const counted = useLiveQuery(async () => {
+    const ids = new Set<string>();
+    await db.transactions.filter((t) => t.type === "OPENING_STOCK" && !t.reversedById).each((t) => t.stockLines?.forEach((l) => ids.add(l.productId)));
+    await db.outbox.each((o) => { if (o.payload.type === "OPENING_STOCK") o.payload.lines.forEach((l) => ids.add(l.productId)); });
+    return ids;
+  }, []);
+  const stockText = (t: SyncedTransactionDto) =>
+    t.stockLines?.map((l) => { const p = products?.find((x) => x.id === l.productId); return `${p?.name ?? "Produk"} ${l.qty} ${p?.unit ?? ""}`.trim(); }).join(", ");
+  const opening = kind === "OPENING_STOCK";
   const memberName = (id: string | null) => members?.find((m) => m.id === id)?.name;
 
   const money = parseRupiah(amount);
   const quantity = Math.max(0, Math.floor(Number(qty) || 0));
   const product = products?.find((p) => p.id === productId);
-  const valid =
-    money > 0 &&
+  const valid = opening ? !!productId && quantity > 0 && !counted?.has(productId) : money > 0 &&
     (kind === "PURCHASE" ? !!productId && quantity > 0 : kind === "EXPENSE" ? category.trim().length > 0 : !!memberId);
 
   /** The transaction as it would be recorded. Also drives the ledger preview, from the same rules the server uses. */
@@ -47,6 +57,7 @@ export function RecordScreen() {
     if (!valid) return null;
     const base = { id: "00000000-0000-7000-8000-000000000000", occurredAt: new Date().toISOString(), ...(note.trim() ? { note: note.trim() } : {}) };
     if (kind === "PURCHASE") return { ...base, type: "PURCHASE", lines: [{ productId, qty: quantity, unitCost: money }] };
+    if (kind === "OPENING_STOCK") return { ...base, type: "OPENING_STOCK", lines: [{ productId, qty: quantity }] };
     if (kind === "EXPENSE") return { ...base, type: "EXPENSE", category: category.trim(), amount: money };
     return { ...base, type: kind, memberId, savingType, amount: money };
   }, [valid, kind, productId, quantity, money, category, memberId, savingType, note]);
@@ -59,7 +70,8 @@ export function RecordScreen() {
     if (!draft) return;
     const { id: _placeholder, occurredAt: _now, ...body } = draft;
     await engine.record(body as Parameters<typeof engine.record>[0]);
-    toast(`${KINDS.find((k) => k.value === kind)!.label} ${rp(kind === "PURCHASE" ? money * quantity : money)} tersimpan`);
+    toast(opening ? `Stok awal ${product?.name} ${quantity} ${product?.unit} tersimpan` : `${KINDS.find((k) => k.value === kind)!.label} ${rp(kind === "PURCHASE" ? money * quantity : money)} tersimpan`);
+    if (opening) setProductId("");
     setAmount("");
     setNote("");
     setQty("1");
@@ -79,12 +91,15 @@ export function RecordScreen() {
         <form onSubmit={submit}>
           <Card className="space-y-4">
             <div className="grid gap-4 sm:grid-cols-2">
-              {kind === "PURCHASE" && (
+              {(kind === "PURCHASE" || opening) && (
                 <>
-                  <Field label="Produk">
+                  <Field label="Produk" hint={opening && counted?.has(productId) ? "Stok awal produk ini sudah diisi. Kalau salah, batalkan dulu di Riwayat." : undefined}>
                     <Select value={productId} onChange={(e) => setProductId(e.target.value)} required>
                       <option value="">Pilih produk</option>
-                      {products?.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.unit})</option>)}
+                      {products?.map((p) => {
+                        const done = opening && !!counted?.has(p.id);
+                        return <option key={p.id} value={p.id} disabled={done}>{p.name} ({done ? "sudah diisi" : p.unit})</option>;
+                      })}
                     </Select>
                   </Field>
                   <Field label={`Jumlah${product ? ` (${product.unit})` : ""}`} hint={product && typeof product.stock === "number" ? `Stok sekarang ${product.stock} ${product.unit}` : undefined}>
@@ -126,13 +141,13 @@ export function RecordScreen() {
                   </div>
                 </div>
               )}
-              <Field
+              {!opening && <Field
                 label={kind === "PURCHASE" ? "Harga beli per satuan" : "Jumlah uang"}
                 hint={kind === "PURCHASE" && product ? `Harga jual sekarang ${rp(product.salePrice)} / ${product.unit}` : undefined}
               >
                 <Input inputMode="numeric" value={amount ? rp(money) : ""} onChange={(e) => setAmount(e.target.value)} placeholder="Rp0" className="font-semibold" />
-              </Field>
-              <Field label="Catatan" hint="Boleh kosong. Misalnya nama pemasok atau nomor nota.">
+              </Field>}
+              <Field label="Catatan" hint={opening ? "Boleh kosong. Misalnya siapa yang menghitung." : "Boleh kosong. Misalnya nama pemasok atau nomor nota."}>
                 <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} />
               </Field>
             </div>
@@ -140,7 +155,7 @@ export function RecordScreen() {
               <p className="text-sm text-muted">
                 {kind === "PURCHASE" && money > 0 && quantity > 0
                   ? <>Total dibayar <Money className="font-bold text-ink">{rp(money * quantity)}</Money></>
-                  : "Lengkapi isian untuk melihat dampaknya ke buku."}
+                  : valid ? "Periksa dampaknya ke buku, lalu simpan." : "Lengkapi isian untuk melihat dampaknya ke buku."}
               </p>
               <Button type="submit" disabled={!valid} className="w-full sm:w-auto sm:min-w-44">Simpan {label.label.toLowerCase()}</Button>
             </div>
@@ -151,7 +166,11 @@ export function RecordScreen() {
           {/* What will be written, using the same journal rules the server applies. Teaches double entry without saying so. */}
           <Card>
             <CardTitle aside="Pratinjau">Dampak ke buku</CardTitle>
-            {journal.length === 0 ? (
+            {opening && valid && product ? (
+              <p className="text-sm text-muted">
+                Stok {product.name} <span className="font-semibold text-ok">+{quantity} {product.unit}</span>. Kas dan akun lain tidak berubah, karena tidak ada uang yang berpindah.
+              </p>
+            ) : journal.length === 0 ? (
               <p className="text-sm text-muted">Setelah isian lengkap, di sini muncul akun mana yang bertambah dan berkurang.</p>
             ) : (
               <>
@@ -197,10 +216,10 @@ export function RecordScreen() {
                 {recent.map((t) => (
                   <li key={t.id} className="flex items-baseline justify-between gap-3 py-2">
                     <span className="min-w-0">
-                      <span className={`block truncate ${t.reversedById ? "text-muted line-through" : ""}`}>{memberName(t.memberId) ?? t.createdBy}</span>
+                      <span className={`block truncate ${t.reversedById ? "text-muted line-through" : ""}`}>{stockText(t) ?? memberName(t.memberId) ?? t.createdBy}</span>
                       <span className="text-xs text-muted">{when(t.occurredAt)}</span>
                     </span>
-                    <Money className="font-semibold">{rp(t.total)}</Money>
+                    {!t.stockLines && <Money className="font-semibold">{rp(t.total)}</Money>}
                   </li>
                 ))}
               </ul>

@@ -10,6 +10,7 @@ import {
   reverseJournal,
   SyncPushRequest,
   TransactionInput,
+  transactionTotal,
   uuidv7,
   type BaseTransactionInput,
 } from "../src/index.js";
@@ -45,6 +46,19 @@ describe("journal", () => {
       memberId: M1, savingType: "WAJIB", amount: 25_000,
     });
     expect(lines[1]).toEqual({ account: "SIMPANAN_ANGGOTA", debit: 0, credit: 25_000, memberId: M1 });
+  });
+
+  it("adds opening stock without touching any account, and only for the treasurer", () => {
+    const opening: BaseTransactionInput = {
+      id: uuidv7(), type: "OPENING_STOCK", occurredAt: now, lines: [{ productId: P1, qty: 12 }, { productId: P2, qty: 3 }],
+    };
+    expect(buildJournal(opening)).toEqual([]);
+    expect(transactionTotal(opening)).toBe(0);
+    expect(buildStockMovements(opening)).toEqual([{ productId: P1, qtyDelta: 12 }, { productId: P2, qtyDelta: 3 }]);
+    expect(TransactionInput.safeParse({ ...opening, lines: [{ productId: P1, qty: 0 }] }).success).toBe(false);
+    expect(canCreateTransaction("BENDAHARA", "OPENING_STOCK")).toBe(true);
+    expect(canCreateTransaction("KASIR", "OPENING_STOCK")).toBe(false);
+    expect(canCreateTransaction("KETUA", "OPENING_STOCK")).toBe(false);
   });
 
   it("produces balanced journals for every transaction type", () => {

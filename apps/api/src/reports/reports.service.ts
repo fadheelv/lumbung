@@ -33,7 +33,7 @@ export class ReportsService {
             (now() AT TIME ZONE ${TZ})::date, interval '1 day')::date AS day
         )
         SELECT to_char(d.day, 'YYYY-MM-DD') AS day,
-          COUNT(DISTINCT t.id) FILTER (WHERE t.type <> 'REVERSAL')::int AS transactions,
+          COUNT(DISTINCT t.id) FILTER (WHERE t.type NOT IN ('REVERSAL', 'OPENING_STOCK'))::int AS transactions,
           COALESCE(SUM(jl.credit - jl.debit) FILTER (WHERE jl.account = 'PENJUALAN'), 0)::bigint AS sales,
           COALESCE(SUM(jl.debit) FILTER (WHERE jl.account = 'KAS'), 0)::bigint AS cash_in,
           COALESCE(SUM(jl.credit) FILTER (WHERE jl.account = 'KAS'), 0)::bigint AS cash_out

@@ -62,7 +62,7 @@ export function CatalogScreen() {
       {total === 0 ? (
         <Empty>
           {isProducts
-            ? "Belum ada produk. Tambahkan barang yang dijual, lalu catat pembelian pertamanya di Catat supaya stoknya terisi."
+            ? "Belum ada produk. Tambahkan barang yang dijual, lalu isi stok awalnya di Catat."
             : "Belum ada anggota. Tambahkan anggota supaya simpanannya bisa dicatat."}
         </Empty>
       ) : shown === 0 ? (
@@ -162,7 +162,7 @@ function ProductForm({ row, all, onClose }: { row: ProductDto | null; all: Produ
   return (
     <FormDialog
       title={row ? "Ubah produk" : "Tambah produk"}
-      body={row ? "Harga baru berlaku untuk penjualan berikutnya. Catatan lama tidak berubah." : "Stok mulai dari nol. Isi lewat Catat, bagian pembelian stok."}
+      body={row ? "Harga baru berlaku untuk penjualan berikutnya. Catatan lama tidak berubah." : "Stok mulai dari nol. Isi lewat Catat: Stok awal kalau barangnya sudah ada, Pembelian kalau baru dibeli."}
       submitLabel={row ? "Simpan perubahan" : "Tambah produk"} valid={valid} onCancel={onClose}
       onSubmit={async () => {
         await catalog.saveProduct(row?.id ?? null, { name: name.trim(), unit: unit.trim(), salePrice, lowStockAt: Number(low), ...(row ? { active } : {}) });
