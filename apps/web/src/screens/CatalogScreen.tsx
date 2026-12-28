@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { Plus, Search } from "lucide-react";
 import type { MemberDto, ProductDto } from "@lumbung/shared";
@@ -6,11 +6,12 @@ import { db } from "../lib/db";
 import { authedGet, catalog } from "../lib/api";
 import { parseRupiah, rp } from "../lib/format";
 import { useOnline } from "../lib/useOnline";
-import { Badge, Button, Empty, Field, Input, Money, Tabs } from "../components/ui";
+import { ActiveToggle, Badge, Button, Empty, Field, Input, Money, Tabs } from "../components/ui";
 import { FormDialog } from "../components/Dialog";
 import { useToast } from "../components/Toast";
+import { AccountList } from "./AccountList";
 
-type Kind = "products" | "members";
+type Kind = "products" | "members" | "accounts";
 type Editing = { kind: "products"; row: ProductDto | null } | { kind: "members"; row: MemberDto | null };
 
 const MAX_PRICE = 1_000_000_000;
@@ -21,11 +22,13 @@ const PRODUCT_COLS = "lg:grid-cols-[minmax(0,1fr)_9rem_10rem_10rem_5rem]";
 const MEMBER_COLS = "lg:grid-cols-[7rem_minmax(0,1fr)_10rem_5rem]";
 
 /** The lists every other screen picks from. Editing needs a connection; reading does not. */
-export function CatalogScreen({ add: adding }: { add?: Kind }) {
+export function CatalogScreen({ add: adding }: { add?: "products" | "members" }) {
   const online = useOnline();
   const [kind, setKind] = useState<Kind>(adding ?? "products");
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<Editing | null>(adding ? { kind: adding, row: null } : null);
+  const [addingAccount, setAddingAccount] = useState(false);
+  const accountAdded = useCallback(() => setAddingAccount(false), []);
   const products = useLiveQuery(() => db.products.orderBy("name").toArray(), []);
   const members = useLiveQuery(() => db.members.orderBy("memberNo").toArray(), []);
   const balances = useBalances(kind === "members" && online, members);
@@ -37,33 +40,33 @@ export function CatalogScreen({ add: adding }: { add?: Kind }) {
   const isProducts = kind === "products";
   const total = isProducts ? products.length : members.length;
   const shown = isProducts ? shownProducts.length : shownMembers.length;
-  const noun = isProducts ? "produk" : "anggota";
-  const add = () => setEditing({ kind, row: null });
+  const noun = isProducts ? "produk" : kind === "members" ? "anggota" : "akun";
+  const add = () => (kind === "accounts" ? setAddingAccount(true) : setEditing({ kind, row: null }));
   const editClass = "min-h-9 rounded-md px-2 text-sm font-medium text-brand hover:bg-brand-soft disabled:text-muted/60 disabled:hover:bg-transparent";
 
   return (
     <div className="space-y-4">
-      {!online && (
+      {!online && kind !== "accounts" && (
         <p className="rounded-lg bg-grain-soft px-3 py-2 text-sm text-grain-ink">
           Sedang offline. Daftar tetap bisa dilihat, tapi menambah dan mengubah data butuh sinyal.
         </p>
       )}
       <Tabs
         label="Jenis data" value={kind} onChange={(k) => { setKind(k); setQuery(""); }}
-        options={[{ value: "products", label: "Produk", count: products.length }, { value: "members", label: "Anggota", count: members.length }]}
+        options={[{ value: "products", label: "Produk", count: products.length }, { value: "members", label: "Anggota", count: members.length }, { value: "accounts", label: "Akun" }]}
       />
       <div className="flex items-center justify-between gap-3 pt-1">
         <div className="relative w-full sm:w-72">
           <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" aria-hidden />
           <input
-            type="search" value={query} onChange={(e) => setQuery(e.target.value)} aria-label={`Cari ${noun}`} placeholder={isProducts ? "Cari nama produk" : "Cari nama atau nomor"}
+            type="search" value={query} onChange={(e) => setQuery(e.target.value)} aria-label={`Cari ${noun}`} placeholder={isProducts ? "Cari nama produk" : kind === "members" ? "Cari nama atau nomor" : "Cari akun"}
             className="min-h-11 w-full rounded-lg border border-ink/30 bg-white pl-9 pr-3 text-sm outline-none transition-colors placeholder:text-muted focus:border-brand focus:bg-white focus:ring-3 focus:ring-brand/15"
           />
         </div>
         <Button onClick={add} disabled={!online} aria-label={`Tambah ${noun}`} className="shrink-0"><Plus size={16} aria-hidden />Tambah<span className="-ml-1 hidden sm:inline">{noun}</span></Button>
       </div>
 
-      {total === 0 ? (
+      {kind === "accounts" ? <AccountList query={query} online={online} adding={addingAccount} onAdded={accountAdded} /> : total === 0 ? (
         <Empty>
           {isProducts
             ? "Belum ada produk. Tambahkan barang yang dijual, lalu isi stok awalnya di Catat."
@@ -141,15 +144,6 @@ function useBalances(enabled: boolean, members: MemberDto[] | undefined): Map<st
     return () => { cancelled = true; };
   }, [enabled, members]);
   return balances;
-}
-
-function ActiveToggle({ active, onChange, hint }: { active: boolean; onChange: (v: boolean) => void; hint: string }) {
-  return (
-    <label className="flex items-start gap-2.5 border-t border-line pt-4">
-      <input type="checkbox" checked={active} onChange={(e) => onChange(e.target.checked)} className="mt-0.5 h-5 w-5 accent-brand" />
-      <span><span className="block text-sm font-medium">Aktif</span><span className="block text-xs text-muted">{hint}</span></span>
-    </label>
-  );
 }
 
 function ProductForm({ row, all, onClose }: { row: ProductDto | null; all: ProductDto[]; onClose: () => void }) {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, useState } from "react";
 import { ChevronDown } from "lucide-react";
 
 /*
@@ -39,6 +39,22 @@ const CONTROL =
 
 export function Input(props: InputHTMLAttributes<HTMLInputElement>) {
   return <input {...props} className={`${CONTROL} ${props.className ?? ""}`} />;
+}
+
+/** Shown on request instead of asked for twice: easier to get right on a small keyboard. */
+export function PasswordInput(props: Omit<InputHTMLAttributes<HTMLInputElement>, "type">) {
+  const [shown, setShown] = useState(false);
+  return (
+    <span className="relative block">
+      <Input autoCapitalize="none" autoCorrect="off" spellCheck={false} {...props} type={shown ? "text" : "password"} className="pr-24" />
+      <button
+        type="button" onClick={() => setShown(!shown)} aria-pressed={shown} aria-label="Lihat kata sandi"
+        className="absolute inset-y-1 right-1 rounded-md px-2.5 text-sm font-medium text-brand hover:bg-brand-soft"
+      >
+        {shown ? "Tutup" : "Lihat"}
+      </button>
+    </span>
+  );
 }
 
 export function Select(props: React.SelectHTMLAttributes<HTMLSelectElement>) {
@@ -188,4 +204,14 @@ export function Segmented<T extends string>({ label, value, options, onChange }:
 /** Placeholder block while data loads, shaped like what is coming. */
 export function Skeleton({ className = "" }: { className?: string }) {
   return <div className={`animate-pulse rounded-md bg-ink/[0.06] ${className}`} aria-hidden />;
+}
+
+/** Nothing is ever deleted, only switched off. */
+export function ActiveToggle({ active, onChange, hint }: { active: boolean; onChange: (v: boolean) => void; hint: string }) {
+  return (
+    <label className="flex items-start gap-2.5 border-t border-line pt-4">
+      <input type="checkbox" checked={active} onChange={(e) => onChange(e.target.checked)} className="mt-0.5 h-5 w-5 accent-brand" />
+      <span><span className="block text-sm font-medium">Aktif</span><span className="block text-xs text-muted">{hint}</span></span>
+    </label>
+  );
 }

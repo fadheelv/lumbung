@@ -756,3 +756,113 @@ describe("refused transactions leave a trace", () => {
     expect(await rejectedIds(C)).toEqual([]);
   });
 });
+
+describe("accounts", () => {
+  let C: Fixture;
+  const as = (token: string, method: "post" | "patch", path: string, body: object = {}) =>
+    api()[method](path).set("Authorization", `Bearer ${token}`).send(body);
+  const login = (username: string, password: string) => api().post("/auth/login").send({ username, password });
+  const idOf = async (username: string) =>
+    (await db.execute<{ id: string }>(sql`SELECT id FROM users WHERE username = ${username}`)).rows[0]!.id;
+
+  beforeAll(async () => { C = await createCoop(app, db, "acc"); });
+
+  it("gives a new cashier a temporary password that only lets them choose their own", async () => {
+    const made = await as(C.tokens.BENDAHARA, "post", "/users", { username: " Sari ", name: "Sari", role: "KASIR" }).expect(201);
+    expect(made.body.user).toEqual({ id: expect.any(String), username: "sari", name: "Sari", role: "KASIR", active: true, mustChangePassword: true });
+
+    const first = await login("sari", made.body.temporaryPassword).expect(200);
+    expect(first.body.user.mustChangePassword).toBe(true);
+    await get(first.body.accessToken, "/sync/pull?since=0").expect(403);
+    await push(first.body.accessToken, [sale(C.productIds[0]!)]).expect(403);
+
+    const change = (currentPassword: string, newPassword: string) => as(first.body.accessToken, "post", "/auth/password", { currentPassword, newPassword });
+    await change("bukan-ini", "kopi-tubruk-7").expect(400);
+    await change(made.body.temporaryPassword, "pendek").expect(400);
+    await change(made.body.temporaryPassword, made.body.temporaryPassword).expect(400);
+    const changed = await change(made.body.temporaryPassword, "kopi-tubruk-7").expect(200);
+
+    await push(changed.body.accessToken, [sale(C.productIds[0]!)]).expect(200);
+    await get(first.body.accessToken, "/auth/me").expect(401);
+    await login("sari", made.body.temporaryPassword).expect(401);
+    expect((await login("sari", "kopi-tubruk-7").expect(200)).body.user.mustChangePassword).toBe(false);
+  });
+
+  it("never sends a hash or writes a password to the audit log", async () => {
+    const list = await get(C.tokens.BENDAHARA, "/users").expect(200);
+    expect(list.body.length).toBeGreaterThanOrEqual(3);
+    expect(JSON.stringify(list.body)).not.toMatch(/hash|\$2/i);
+    const made = await as(C.tokens.BENDAHARA, "post", "/users", { username: "log-user", name: "L", role: "KETUA" }).expect(201);
+    const reset = await as(C.tokens.BENDAHARA, "post", `/users/${made.body.user.id}/reset-password`).expect(200);
+    const logs = await db.execute(sql`SELECT action, data::text AS data FROM audit_logs WHERE entity = 'user' AND entity_id = ${made.body.user.id} ORDER BY created_at`);
+    expect(logs.rows.map((r) => r.action)).toEqual(["user.create", "user.password_reset"]);
+    const text = JSON.stringify(logs.rows);
+    for (const secret of [made.body.temporaryPassword, reset.body.temporaryPassword, "$2"]) expect(text).not.toContain(secret);
+  });
+
+  it("is for the treasurer of the same cooperative only", async () => {
+    const id = await idOf("acc-kasir");
+    for (const token of [C.tokens.KASIR, C.tokens.KETUA]) {
+      await get(token, "/users").expect(403);
+      await as(token, "post", "/users", { username: "diam-diam", name: "X", role: "BENDAHARA" }).expect(403);
+      await as(token, "post", `/users/${id}/reset-password`).expect(403);
+    }
+    await as(A.tokens.BENDAHARA, "patch", `/users/${id}`, { active: false }).expect(404);
+    await as(A.tokens.BENDAHARA, "post", `/users/${id}/reset-password`).expect(404);
+    expect((await get(A.tokens.BENDAHARA, "/users").expect(200)).body.map((u: { id: string }) => u.id)).not.toContain(id);
+  });
+
+  it("refuses a taken or unusable username and fields it does not know", async () => {
+    const add = (body: object) => as(C.tokens.BENDAHARA, "post", "/users", { name: "X", role: "KASIR", ...body });
+    await add({ username: "ACC-Kasir" }).expect(409);
+    await add({ username: "dua kata" }).expect(400);
+    await add({ username: "sisipan", cooperativeId: B.coopId }).expect(400);
+  });
+
+  it("ends old sessions when the role, status or password changes", async () => {
+    const D = await createCoop(app, db, "ses");
+    const id = await idOf("ses-kasir");
+    await as(D.tokens.BENDAHARA, "patch", `/users/${id}`, { name: "Nama baru" }).expect(200);
+    await get(D.tokens.KASIR, "/auth/me").expect(200);
+
+    await as(D.tokens.BENDAHARA, "patch", `/users/${id}`, { role: "KETUA" }).expect(200);
+    await get(D.tokens.KASIR, "/auth/me").expect(401);
+
+    const second = (await login("ses-kasir", PASSWORD).expect(200)).body.accessToken;
+    await as(D.tokens.BENDAHARA, "patch", `/users/${id}`, { active: false }).expect(200);
+    await as(D.tokens.BENDAHARA, "post", `/users/${id}/reset-password`).expect(409);
+    await as(D.tokens.BENDAHARA, "patch", `/users/${id}`, { active: true }).expect(200);
+    await get(second, "/auth/me").expect(401);
+
+    const third = (await login("ses-kasir", PASSWORD).expect(200)).body.accessToken;
+    await as(D.tokens.BENDAHARA, "post", `/users/${id}/reset-password`).expect(200);
+    await get(third, "/auth/me").expect(401);
+    await login("ses-kasir", PASSWORD).expect(401);
+  });
+
+  it("keeps at least one treasurer, even when two remove each other at once", async () => {
+    const D = await createCoop(app, db, "duo");
+    const one = await idOf("duo-bendahara");
+    await as(D.tokens.BENDAHARA, "patch", `/users/${one}`, { active: false }).expect(409);
+    await as(D.tokens.BENDAHARA, "patch", `/users/${one}`, { role: "KASIR" }).expect(409);
+    await as(D.tokens.BENDAHARA, "post", `/users/${one}/reset-password`).expect(409);
+
+    const two = await idOf("duo-ketua");
+    await as(D.tokens.BENDAHARA, "patch", `/users/${two}`, { role: "BENDAHARA" }).expect(200);
+    const other = (await login("duo-ketua", PASSWORD).expect(200)).body.accessToken;
+    const results = await Promise.all([
+      as(D.tokens.BENDAHARA, "patch", `/users/${two}`, { active: false }),
+      as(other, "patch", `/users/${one}`, { active: false }),
+    ]);
+    expect(results.filter((r) => r.status === 200)).toHaveLength(1);
+    const left = await db.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM users WHERE cooperative_id = ${D.coopId} AND role = 'BENDAHARA' AND active`);
+    expect(left.rows[0]!.n).toBe(1);
+  });
+
+  it("limits guessing the current password from an open session", async () => {
+    const D = await createCoop(app, db, "gue");
+    const guess = (p: string) => as(D.tokens.KASIR, "post", "/auth/password", { currentPassword: p, newPassword: "sandi-baru-99" });
+    for (let i = 0; i < 5; i++) await guess(`salah-${i}`).expect(400);
+    await guess(PASSWORD).expect(429);
+  });
+});

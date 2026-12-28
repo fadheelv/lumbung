@@ -55,6 +55,10 @@ export const users = pgTable(
     name: text("name").notNull(),
     role: roleEnum("role").notNull(),
     active: boolean("active").notNull().default(true),
+    /** Set while the password is one somebody else handed out. Until it is replaced the account can do nothing else. */
+    mustChangePassword: boolean("must_change_password").notNull().default(false),
+    /** Part of every token. Raising it ends all sessions of this user at once. */
+    tokenVersion: integer("token_version").notNull().default(0),
     createdAt: createdAt(),
   },
   (t) => [index("users_coop_idx").on(t.cooperativeId)],

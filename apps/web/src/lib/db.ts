@@ -3,7 +3,7 @@ import type { MemberDto, ProductDto, Role, SyncedTransactionDto, TransactionInpu
 
 export interface Session {
   token: string;
-  user: { id: string; name: string; username: string; role: Role };
+  user: { id: string; name: string; username: string; role: Role; mustChangePassword?: boolean };
   cooperative: { id: string; name: string };
 }
 

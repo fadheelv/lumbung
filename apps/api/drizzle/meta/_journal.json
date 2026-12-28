@@ -43,6 +43,13 @@
       "when": 1798427840668,
       "tag": "0005_stock_count",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798432858494,
+      "tag": "0006_user_accounts",
+      "breakpoints": true
     }
   ]
 }

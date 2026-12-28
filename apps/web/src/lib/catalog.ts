@@ -1,5 +1,6 @@
 import type { MemberDto, ProductDto } from "@lumbung/shared";
-import type { LumbungDB, Session } from "./db";
+import type { LumbungDB } from "./db";
+import { ConnectionLost, sendJson } from "./send";
 import type { SyncEngine } from "./sync";
 
 export interface ProductInput { name: string; unit: string; salePrice: number; lowStockAt: number; active?: boolean }
@@ -38,27 +39,11 @@ export class Catalog {
   }
 
   private async send<T>(method: "POST" | "PATCH", path: string, body: unknown): Promise<T> {
-    const session = await this.db.getMeta<Session>("session");
-    let res: Response;
     try {
-      res = await this.fetchFn(`${this.baseUrl}${path}`, {
-        method,
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session?.token ?? ""}` },
-        body: JSON.stringify(body),
-      });
-    } catch {
-      // The request may have reached the server before the line dropped, so do not promise it failed.
-      this.refresh();
-      throw new Error("Koneksi terputus. Cek dulu daftarnya sebelum menyimpan lagi, karena bisa saja sudah masuk.");
+      return await sendJson<T>(this.db, this.fetchFn, this.baseUrl, method, path, body);
+    } catch (err) {
+      if (err instanceof ConnectionLost) this.refresh();
+      throw err;
     }
-    if (res.status === 401) {
-      await this.db.setMeta("authExpired", true);
-      throw new Error("Sesi habis. Keluar, lalu masuk lagi.");
-    }
-    if (!res.ok) {
-      const reply = (await res.json().catch(() => null)) as { message?: string } | null;
-      throw new Error(res.status < 500 && reply?.message ? reply.message : "Server sedang bermasalah. Coba lagi sebentar.");
-    }
-    return (await res.json()) as T;
   }
 }

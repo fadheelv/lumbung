@@ -1,12 +1,15 @@
 import { Body, Controller, Get, HttpCode, Post, Req } from "@nestjs/common";
 import type { Request } from "express";
 import { Throttle } from "@nestjs/throttler";
+import { NewPassword } from "@lumbung/shared";
 import { z } from "zod";
-import { CurrentUser, Public, type AuthUser } from "../common/auth-user";
+import { AllowTemporaryPassword, CurrentUser, Public, type AuthUser } from "../common/auth-user";
 import { ZodPipe } from "../common/zod.pipe";
 import { AuthService } from "./auth.service";
 
 const LoginBody = z.object({ username: z.string().min(1).max(64), password: z.string().min(1).max(128) });
+
+const PasswordBody = z.object({ currentPassword: z.string().min(1).max(128), newPassword: NewPassword }).strict();
 
 @Controller("auth")
 export class AuthController {
@@ -22,6 +25,14 @@ export class AuthController {
     return this.auth.login(body.username, body.password, req.ip ?? "unknown");
   }
 
+  @AllowTemporaryPassword()
+  @Post("password")
+  @HttpCode(200)
+  changePassword(@CurrentUser() user: AuthUser, @Body(new ZodPipe(PasswordBody)) body: z.infer<typeof PasswordBody>, @Req() req: Request) {
+    return this.auth.changePassword(user, body.currentPassword, body.newPassword, req.ip ?? "unknown");
+  }
+
+  @AllowTemporaryPassword()
   @Get("me")
   me(@CurrentUser() user: AuthUser) {
     return user;

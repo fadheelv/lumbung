@@ -14,7 +14,7 @@ with no signal, syncs safely when the phone reconnects, and keeps a ledger that 
 | Role | Can do |
 |---|---|
 | Kasir (cashier) | Record sales in ≤3 taps, offline or online; print or share a receipt |
-| Bendahara (treasurer) | Purchases, stock counts, opening balances (cash, savings, stock), member savings, expenses, reversals, products and members, monthly export |
+| Bendahara (treasurer) | Purchases, stock counts, opening balances (cash, savings, stock), member savings, expenses, reversals, products and members, staff accounts, monthly export |
 | Ketua (chair) | Read-only dashboard by month or recent days: active days, cash, low stock, anomalies, audit log |
 
 ## Screenshots
@@ -116,6 +116,8 @@ pnpm test                    # shared unit tests, web sync engine tests, API int
 | Method | Path | Role |
 |---|---|---|
 | POST | `/auth/login` | public; failed attempts limited per user+IP, per user and per IP (429) |
+| POST | `/auth/password` | any; the only call besides `/auth/me` that works with a temporary password |
+| GET/POST/PATCH | `/users`, POST `/users/:id/reset-password` | bendahara, own cooperative only |
 | POST | `/sync/push` | any (types limited per role) |
 | GET | `/sync/pull?since=&limit=` | any |
 | GET/POST/PATCH | `/products` | read: any · write: bendahara |

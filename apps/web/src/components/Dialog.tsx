@@ -75,13 +75,15 @@ export function ReasonDialog({ open, title, body, confirmLabel, danger = true, o
 }
 
 /** A short form in a modal. Mount it only while open, so every opening starts from fresh field values. */
-export function FormDialog({ title, body, submitLabel, valid, onCancel, onSubmit, children }: {
+export function FormDialog({ title, body, submitLabel, valid, onCancel, onSubmit, children, cancelLabel = "Kembali" }: {
   title: string;
   body?: ReactNode;
   submitLabel: string;
   valid: boolean;
   onCancel: () => void;
   onSubmit: () => Promise<void>;
+  /** null leaves one button, for something that has to be read before it goes away. */
+  cancelLabel?: string | null;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -119,7 +121,7 @@ export function FormDialog({ title, body, submitLabel, valid, onCancel, onSubmit
         <div className="mt-4 space-y-4">{children}</div>
         {error && <p role="alert" className="mt-4 rounded-lg bg-alert-soft px-3 py-2 text-sm text-alert">{error}</p>}
         <div className="mt-5 flex justify-end gap-2">
-          <Button type="button" variant="secondary" onClick={onCancel} disabled={busy}>Kembali</Button>
+          {cancelLabel && <Button type="button" variant="secondary" onClick={onCancel} disabled={busy}>{cancelLabel}</Button>}
           <Button type="submit" disabled={!valid || busy}>{busy ? "Menyimpan..." : submitLabel}</Button>
         </div>
       </form>

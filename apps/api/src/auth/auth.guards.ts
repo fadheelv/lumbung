@@ -6,9 +6,9 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { DB, type Db } from "../db/db";
 import { users } from "../db/schema";
-import { IS_PUBLIC, ROLES, type AuthUser } from "../common/auth-user";
+import { ALLOW_TEMPORARY, IS_PUBLIC, ROLES, type AuthUser } from "../common/auth-user";
 
-const TokenPayload = z.object({ userId: z.string().uuid(), cooperativeId: z.string().uuid(), role: Role });
+const TokenPayload = z.object({ userId: z.string().uuid(), cooperativeId: z.string().uuid(), role: Role, tokenVersion: z.number().int().default(0) });
 
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
@@ -36,11 +36,15 @@ export class JwtAuthGuard implements CanActivate {
     // is decided by the database on every request, so deactivating a user or changing a role
     // takes effect immediately instead of when the 7-day token expires.
     const [current] = await this.db
-      .select({ cooperativeId: users.cooperativeId, role: users.role, active: users.active })
+      .select({ cooperativeId: users.cooperativeId, role: users.role, active: users.active, tokenVersion: users.tokenVersion, mustChangePassword: users.mustChangePassword })
       .from(users)
       .where(eq(users.id, payload.userId))
       .limit(1);
     if (!current || !current.active) throw new UnauthorizedException("Akun tidak aktif. Hubungi bendahara.");
+    if (current.tokenVersion !== payload.tokenVersion) throw new UnauthorizedException("Kata sandi atau peran sudah berubah. Masuk lagi.");
+    if (current.mustChangePassword && !this.reflector.getAllAndOverride<boolean>(ALLOW_TEMPORARY, [ctx.getHandler(), ctx.getClass()])) {
+      throw new ForbiddenException("Ganti dulu kata sandi sementaranya");
+    }
 
     req.user = { userId: payload.userId, cooperativeId: current.cooperativeId, role: current.role } satisfies AuthUser;
     return true;

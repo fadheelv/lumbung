@@ -4,6 +4,8 @@ import { JwtModule } from "@nestjs/jwt";
 import { ENV, type Env } from "../common/env";
 import { AuthController } from "./auth.controller";
 import { JwtAuthGuard, RolesGuard } from "./auth.guards";
+import { UsersController } from "./users.controller";
+import { UsersService } from "./users.service";
 import { AuthService } from "./auth.service";
 import { LoginLimiter } from "./login-limiter";
 
@@ -15,9 +17,10 @@ import { LoginLimiter } from "./login-limiter";
       useFactory: (env: Env) => ({ secret: env.JWT_SECRET, signOptions: { expiresIn: "7d" } }),
     }),
   ],
-  controllers: [AuthController],
+  controllers: [AuthController, UsersController],
   providers: [
     AuthService,
+    UsersService,
     { provide: LoginLimiter, useFactory: () => new LoginLimiter() },
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RolesGuard },

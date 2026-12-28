@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, LayoutDashboard, ListChecks, LogOut, NotebookPen, Package, ReceiptText, RefreshCw, Store, WifiOff, type LucideIcon } from "lucide-react";
+import { Check, KeyRound, LayoutDashboard, ListChecks, LogOut, NotebookPen, Package, ReceiptText, RefreshCw, Store, WifiOff, type LucideIcon } from "lucide-react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { canManageMasterData, type Role } from "@lumbung/shared";
 import { db, type Session } from "./lib/db";
@@ -16,6 +16,7 @@ import { SummaryScreen } from "./screens/SummaryScreen";
 import { CatalogScreen } from "./screens/CatalogScreen";
 import { PageHeader } from "./components/ui";
 import { Wordmark } from "./components/Brand";
+import { ChangePasswordDialog, FirstPasswordScreen } from "./components/PasswordForms";
 import { ToastProvider, useToast } from "./components/Toast";
 
 type Tab = "setup" | "sale" | "record" | "history" | "summary" | "catalog";
@@ -27,7 +28,7 @@ const T: Record<Tab, TabDef> = {
   record: { id: "record", label: "Catat", icon: NotebookPen, title: "Catat transaksi" },
   history: { id: "history", label: "Riwayat", icon: ReceiptText, title: "Riwayat" },
   summary: { id: "summary", label: "Ringkasan", icon: LayoutDashboard, title: "Ringkasan", meta: () => `Keadaan koperasi per ${TODAY.format(new Date())}` },
-  catalog: { id: "catalog", label: "Produk & anggota", short: "Data", icon: Package, title: "Produk dan anggota" },
+  catalog: { id: "catalog", label: "Data koperasi", short: "Data", icon: Package, title: "Data koperasi" },
 };
 const TABS: Record<Role, TabDef[]> = {
   KASIR: [T.sale, T.history],
@@ -154,6 +155,7 @@ function Shell({ session }: { session: Session }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [tabs, setTab]);
 
+  const [changing, setChanging] = useState(false);
   const current = T[tab];
   const role = ROLE_LABEL[session.user.role];
 
@@ -166,9 +168,10 @@ function Shell({ session }: { session: Session }) {
             <p className="truncate text-sm font-medium">{session.cooperative.name}</p>
             <PhoneStatus who={session.user.name} />
           </div>
-          <button onClick={() => void logout()} aria-label="Keluar" className="grid h-9 w-9 place-items-center rounded-lg text-muted hover:bg-ink/5">
-            <LogOut size={18} />
-          </button>
+          <div className="flex shrink-0 gap-1">
+            <button onClick={() => setChanging(true)} aria-label="Ganti kata sandi" className="grid h-9 w-9 place-items-center rounded-lg text-muted hover:bg-ink/5"><KeyRound size={18} /></button>
+            <button onClick={() => void logout()} aria-label="Keluar" className="grid h-9 w-9 place-items-center rounded-lg text-muted hover:bg-ink/5"><LogOut size={18} /></button>
+          </div>
         </div>
         <SyncStatus calm />
         {authExpired && <p className="mt-2 rounded-lg bg-alert-soft px-3 py-2 text-xs text-alert">Sesi habis. Keluar, lalu masuk lagi saat ada sinyal. Catatan yang belum terkirim tetap tersimpan.</p>}
@@ -221,14 +224,15 @@ function Shell({ session }: { session: Session }) {
             </p>
           )}
           <div className="px-3 pb-4"><SyncStatus /></div>
-          <div className="flex items-center justify-between gap-3 border-t border-line pl-3 pt-4">
+          <div className="border-t border-line pl-3 pt-4">
             <div className="min-w-0">
               <p className="text-sm font-medium leading-snug">{session.cooperative.name}</p>
               <p className="mt-0.5 text-xs leading-snug text-muted" title={`${session.user.name}, ${role.toLowerCase()}`}>{session.user.name}</p>
             </div>
-            <button onClick={() => void logout()} className="-mr-1 inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-muted hover:bg-ink/5 hover:text-ink">
-              <LogOut size={16} aria-hidden />Keluar
-            </button>
+            <div className="-ml-2 mt-2 flex justify-between">
+              <button onClick={() => setChanging(true)} className="min-h-10 rounded-lg px-2 text-xs font-medium text-muted hover:bg-ink/5 hover:text-ink">Ganti kata sandi</button>
+              <button onClick={() => void logout()} className="min-h-10 rounded-lg px-2 text-xs font-medium text-muted hover:bg-ink/5 hover:text-ink">Keluar</button>
+            </div>
           </div>
         </div>
       </aside>
@@ -246,6 +250,8 @@ function Shell({ session }: { session: Session }) {
           </div>
         )}
       </main>
+
+      {changing && <ChangePasswordDialog onClose={() => setChanging(false)} />}
 
       <nav aria-label="Menu utama" className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-white pb-[env(safe-area-inset-bottom)] lg:hidden">
         <ul className="mx-auto flex max-w-2xl">
@@ -272,6 +278,7 @@ export function App() {
   const [, rerender] = useState(0);
   if (session === undefined) return null;
   if (!session) return <LoginScreen onDone={() => rerender((n) => n + 1)} />;
+  if (session.user.mustChangePassword) return <FirstPasswordScreen session={session} />;
   return (
     <ToastProvider>
       <Shell key={session.cooperative.id + session.user.id} session={session} />

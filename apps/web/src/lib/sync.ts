@@ -6,6 +6,7 @@ import {
   type TransactionDraft,
   type TransactionInput,
 } from "@lumbung/shared";
+import { markExpired } from "./send";
 import type { LumbungDB, Session } from "./db";
 
 export class AuthExpiredError extends Error {}
@@ -118,7 +119,7 @@ export class SyncEngine {
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.token}`, ...init?.headers },
     });
     if (res.status === 401) {
-      await this.db.setMeta("authExpired", true);
+      await markExpired(this.db, session.token);
       throw new AuthExpiredError("Sesi habis, silakan login lagi. Data yang belum terkirim tetap aman.");
     }
     if (!res.ok) throw new HttpError(res.status);
