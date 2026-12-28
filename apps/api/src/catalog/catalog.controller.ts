@@ -8,12 +8,14 @@ import { CatalogService } from "./catalog.service";
 const ProductFields = z.object({
   name: z.string().trim().min(1).max(80),
   unit: z.string().trim().min(1).max(20),
-  salePrice: Rupiah.nonnegative(),
+  // The column is int32; without a ceiling a typo with extra zeros is a 500 instead of a clear refusal.
+  salePrice: Rupiah.nonnegative().max(1_000_000_000),
   lowStockAt: z.number().int().min(0).max(100_000).optional(),
   active: z.boolean().optional(),
 });
 const ProductPatch = ProductFields.partial().strict().refine((p) => Object.keys(p).length > 0, "Tidak ada yang diubah");
 const MemberBody = z.object({ memberNo: z.string().trim().min(1).max(20), name: z.string().trim().min(1).max(80) }).strict();
+const MemberPatch = MemberBody.extend({ active: z.boolean() }).partial().strict().refine((p) => Object.keys(p).length > 0, "Tidak ada yang diubah");
 
 @Controller()
 export class CatalogController {
@@ -49,5 +51,15 @@ export class CatalogController {
   @Post("members")
   createMember(@CurrentUser() user: AuthUser, @Body(new ZodPipe(MemberBody)) body: z.infer<typeof MemberBody>) {
     return this.catalog.createMember(user, body);
+  }
+
+  @Roles("BENDAHARA")
+  @Patch("members/:id")
+  updateMember(
+    @CurrentUser() user: AuthUser,
+    @Param("id", new ParseUUIDPipe()) id: string,
+    @Body(new ZodPipe(MemberPatch)) body: z.infer<typeof MemberPatch>,
+  ) {
+    return this.catalog.updateMember(user, id, body);
   }
 }

@@ -284,6 +284,62 @@ describe("dashboard and reports", () => {
   });
 });
 
+describe("products and members", () => {
+  const send = (method: "post" | "patch", token: string, path: string, body: object) =>
+    api()[method](path).set("Authorization", `Bearer ${token}`).send(body);
+  let D: Fixture;
+  beforeAll(async () => { D = await createCoop(app, db, "d"); });
+
+  it("adds a product that a cashier can pull and sell, and refuses a price the column cannot hold", async () => {
+    const created = await send("post", D.tokens.BENDAHARA, "/products", { name: "Kopi", unit: "bks", salePrice: 2_000, lowStockAt: 3 }).expect(201);
+    const pull = await get(D.tokens.KASIR, "/sync/pull?since=0&limit=10").expect(200);
+    expect(pull.body.products).toContainEqual(expect.objectContaining({ id: created.body.id, name: "Kopi", stock: 0, lowStockAt: 3, active: true }));
+    const res = await push(D.tokens.KASIR, [sale(created.body.id, 1, 2_000)]).expect(200);
+    expect(res.body.results[0].status).toBe("created");
+    await send("post", D.tokens.BENDAHARA, "/products", { name: "Salah nol", unit: "bks", salePrice: 3_000_000_000 }).expect(400);
+  });
+
+  it("still accepts an offline sale of a product that was deactivated meanwhile", async () => {
+    await send("patch", D.tokens.BENDAHARA, `/products/${D.productIds[1]}`, { active: false }).expect(200);
+    const res = await push(D.tokens.KASIR, [sale(D.productIds[1]!)]).expect(200);
+    expect(res.body.results[0].status).toBe("created");
+    const dash = await get(D.tokens.BENDAHARA, "/reports/dashboard").expect(200);
+    const ids = (rows: { id: string }[]) => rows.map((r) => r.id);
+    expect(ids(dash.body.anomalies.negativeStock)).toContain(D.productIds[1]);
+    expect(ids(dash.body.lowStock)).not.toContain(D.productIds[1]);
+  });
+
+  it("edits a member with an audit trail, only for the treasurer of the same cooperative", async () => {
+    const path = `/members/${D.memberId}`;
+    await send("patch", D.tokens.KASIR, path, { name: "X" }).expect(403);
+    await send("patch", D.tokens.KETUA, path, { name: "X" }).expect(403);
+    await send("patch", A.tokens.BENDAHARA, path, { name: "X" }).expect(404);
+    await send("patch", D.tokens.BENDAHARA, path, {}).expect(400);
+    await send("patch", D.tokens.BENDAHARA, path, { cooperativeId: A.coopId }).expect(400);
+    const ok = await send("patch", D.tokens.BENDAHARA, path, { name: "Nama Benar" }).expect(200);
+    expect(ok.body).toMatchObject({ name: "Nama Benar", memberNo: "A-001", active: true });
+    const log = await get(D.tokens.KETUA, "/audit-logs?limit=5").expect(200);
+    const entry = log.body.find((e: { action: string }) => e.action === "member.update");
+    expect(entry.data).toMatchObject({ before: { name: "Anggota" }, after: { name: "Nama Benar" } });
+  });
+
+  it("refuses a member number that is taken, when adding and when editing", async () => {
+    await send("post", D.tokens.BENDAHARA, "/members", { memberNo: "A-001", name: "Kembar" }).expect(409);
+    const other = await send("post", D.tokens.BENDAHARA, "/members", { memberNo: "A-002", name: "Kedua" }).expect(201);
+    await send("patch", D.tokens.BENDAHARA, `/members/${other.body.id}`, { memberNo: "A-001" }).expect(409);
+  });
+
+  it("does not deactivate a member while the cooperative still holds their savings", async () => {
+    const path = `/members/${D.memberId}`;
+    const saving = (type: string) => ({ id: uuidv7(), type, occurredAt: new Date().toISOString(), memberId: D.memberId, savingType: "SUKARELA", amount: 25_000 });
+    await push(D.tokens.BENDAHARA, [saving("SAVING_DEPOSIT")]).expect(200);
+    await send("patch", D.tokens.BENDAHARA, path, { active: false }).expect(409);
+    await push(D.tokens.BENDAHARA, [saving("SAVING_WITHDRAWAL")]).expect(200);
+    const ok = await send("patch", D.tokens.BENDAHARA, path, { active: false }).expect(200);
+    expect(ok.body.active).toBe(false);
+  });
+});
+
 it("keeps the password check timing-safe for unknown users", async () => {
   await api().post("/auth/login").send({ username: "tidak-ada", password: PASSWORD }).expect(401);
 });

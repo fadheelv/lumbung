@@ -18,7 +18,7 @@ const EXPENSE_PRESETS = ["Listrik", "Transport", "Alat tulis", "Kebersihan", "Ai
 
 export function RecordScreen() {
   const toast = useToast();
-  const products = useLiveQuery(() => db.products.orderBy("name").toArray(), []);
+  const products = useLiveQuery(() => db.products.orderBy("name").filter((p) => p.active).toArray(), []);
   const members = useLiveQuery(() => db.members.orderBy("memberNo").filter((m) => m.active).toArray(), []);
   const [kind, setKind] = useState<Kind>("PURCHASE");
   const [productId, setProductId] = useState("");

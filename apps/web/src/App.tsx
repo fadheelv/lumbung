@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { LayoutDashboard, LogOut, NotebookPen, ReceiptText, RefreshCw, Store, WifiOff, type LucideIcon } from "lucide-react";
+import { LayoutDashboard, LogOut, NotebookPen, Package, ReceiptText, RefreshCw, Store, WifiOff, type LucideIcon } from "lucide-react";
 import { useLiveQuery } from "dexie-react-hooks";
-import type { Role } from "@lumbung/shared";
+import { canManageMasterData, type Role } from "@lumbung/shared";
 import { db, type Session } from "./lib/db";
 import { engine, logout } from "./lib/api";
 import { when } from "./lib/format";
@@ -11,21 +11,23 @@ import { SaleScreen } from "./screens/SaleScreen";
 import { RecordScreen } from "./screens/RecordScreen";
 import { HistoryScreen } from "./screens/HistoryScreen";
 import { SummaryScreen } from "./screens/SummaryScreen";
+import { CatalogScreen } from "./screens/CatalogScreen";
 import { PageHeader } from "./components/ui";
 import { Wordmark } from "./components/Brand";
 import { ToastProvider } from "./components/Toast";
 
-type Tab = "sale" | "record" | "history" | "summary";
+type Tab = "sale" | "record" | "history" | "summary" | "catalog";
 interface TabDef { id: Tab; label: string; icon: LucideIcon; title: string; meta?: () => string }
 const T: Record<Tab, TabDef> = {
   sale: { id: "sale", label: "Kasir", icon: Store, title: "Kasir", meta: () => TODAY.format(new Date()) },
   record: { id: "record", label: "Catat", icon: NotebookPen, title: "Catat transaksi", meta: () => "Pembelian stok, simpanan anggota, dan pengeluaran" },
   history: { id: "history", label: "Riwayat", icon: ReceiptText, title: "Riwayat", meta: () => "Buku kas: setiap uang masuk dan keluar, per hari" },
   summary: { id: "summary", label: "Ringkasan", icon: LayoutDashboard, title: "Ringkasan", meta: () => `14 hari terakhir, sampai ${TODAY.format(new Date())}` },
+  catalog: { id: "catalog", label: "Data", icon: Package, title: "Produk dan anggota", meta: () => "Daftar yang dipakai Kasir dan Catat di semua perangkat" },
 };
 const TABS: Record<Role, TabDef[]> = {
   KASIR: [T.sale, T.history],
-  BENDAHARA: [T.sale, T.record, T.history, T.summary],
+  BENDAHARA: [T.sale, T.record, T.history, T.summary, T.catalog],
   KETUA: [T.summary, T.history],
 };
 const TODAY = new Intl.DateTimeFormat("id-ID", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "Asia/Jakarta" });
@@ -96,7 +98,7 @@ function Shell({ session }: { session: Session }) {
     };
   }, []);
 
-  // Alt+1..4 switches screens, so a cashier never has to reach for the mouse.
+  // Alt+1..5 switches screens, so a cashier never has to reach for the mouse.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!e.altKey || e.ctrlKey || e.metaKey) return;
@@ -183,6 +185,7 @@ function Shell({ session }: { session: Session }) {
           {tab === "record" && <RecordScreen />}
           {tab === "history" && <HistoryScreen role={session.user.role} />}
           {tab === "summary" && <SummaryScreen />}
+          {tab === "catalog" && canManageMasterData(session.user.role) && <CatalogScreen />}
         </div>
       </main>
 

@@ -45,13 +45,14 @@ export class ReportsService {
     ).rows;
 
     const stockAlerts = (
-      await this.db.execute<{ id: string; name: string; unit: string; stock: number; low_stock_at: number }>(sql`
-        SELECT p.id, p.name, p.unit, p.low_stock_at, COALESCE(SUM(sm.qty_delta), 0)::int AS stock
+      await this.db.execute<{ id: string; name: string; unit: string; stock: number; low_stock_at: number; active: boolean }>(sql`
+        SELECT p.id, p.name, p.unit, p.low_stock_at, p.active, COALESCE(SUM(sm.qty_delta), 0)::int AS stock
         FROM products p
         LEFT JOIN stock_movements sm ON sm.product_id = p.id AND sm.cooperative_id = p.cooperative_id
-        WHERE p.cooperative_id = ${coop} AND p.active
+        WHERE p.cooperative_id = ${coop}
         GROUP BY p.id
-        HAVING COALESCE(SUM(sm.qty_delta), 0) <= p.low_stock_at
+        -- A late offline sale can push a deactivated product below zero; that still needs the treasurer.
+        HAVING (p.active AND COALESCE(SUM(sm.qty_delta), 0) <= p.low_stock_at) OR COALESCE(SUM(sm.qty_delta), 0) < 0
         ORDER BY stock ASC, p.name`)
     ).rows;
 
@@ -139,7 +140,7 @@ export class ReportsService {
       previousSales: prev?.sales ?? 0,
       cashByType: cashByType.map((r) => ({ type: r.type, net: Number(r.net) })),
       topProducts: topProducts.map((p) => ({ id: p.id, name: p.name, unit: p.unit, qty: Number(p.qty) })),
-      lowStock: stockAlerts.map((p) => ({ id: p.id, name: p.name, unit: p.unit, stock: p.stock, lowStockAt: p.low_stock_at })),
+      lowStock: stockAlerts.filter((p) => p.active).map((p) => ({ id: p.id, name: p.name, unit: p.unit, stock: p.stock, lowStockAt: p.low_stock_at })),
       /** Needs the treasurer's attention: offline sales or withdrawals that went below zero. */
       anomalies: {
         negativeStock: stockAlerts.filter((p) => p.stock < 0).map((p) => ({ id: p.id, name: p.name, stock: p.stock })),

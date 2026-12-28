@@ -96,6 +96,12 @@ export class SyncEngine {
     return this.running;
   }
 
+  /** A sync that starts now. sync() may join a run whose pull began before a change made on the server. */
+  async syncFresh(): Promise<SyncReport> {
+    await this.running?.catch(() => undefined);
+    return this.sync();
+  }
+
   private async run(): Promise<SyncReport> {
     const session = await this.db.getMeta<Session>("session");
     if (!session) return { pushed: 0, rejected: 0, pulled: 0 };

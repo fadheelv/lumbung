@@ -116,4 +116,41 @@ export class CatalogService {
       throw err;
     }
   }
+
+  /** Members are never deleted: old journal lines point at them. Deactivating hides them from the forms. */
+  async updateMember(user: AuthUser, id: string, patch: { memberNo?: string; name?: string; active?: boolean }) {
+    try {
+      return await this.db.transaction(async (tx) => {
+        const [before] = await tx
+          .select()
+          .from(members)
+          .where(and(eq(members.id, id), eq(members.cooperativeId, user.cooperativeId)))
+          .for("update");
+        if (!before) throw new NotFoundException("Anggota tidak ditemukan");
+        if (before.active && patch.active === false) {
+          const [row] = await tx
+            .select({ balance: sql<string>`COALESCE(SUM(${journalLines.credit} - ${journalLines.debit}), 0)::bigint` })
+            .from(journalLines)
+            .where(and(
+              eq(journalLines.memberId, id),
+              eq(journalLines.cooperativeId, user.cooperativeId),
+              eq(journalLines.account, "SIMPANAN_ANGGOTA"),
+            ));
+          // An inactive member cannot be picked for a withdrawal, so their money would be stuck.
+          if (Number(row!.balance) !== 0) {
+            throw new ConflictException("Saldo simpanan anggota ini belum nol. Selesaikan dulu simpanannya, baru dinonaktifkan.");
+          }
+        }
+        const [after] = await tx.update(members).set(patch).where(eq(members.id, id)).returning();
+        await tx.insert(auditLogs).values({
+          cooperativeId: user.cooperativeId, actorId: user.userId,
+          action: "member.update", entity: "member", entityId: id, data: { before, after },
+        });
+        return after!;
+      });
+    } catch (err) {
+      if (isUniqueViolation(err)) throw new ConflictException("Nomor anggota sudah dipakai");
+      throw err;
+    }
+  }
 }

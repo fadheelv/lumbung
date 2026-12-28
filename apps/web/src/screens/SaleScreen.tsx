@@ -114,7 +114,7 @@ export function SaleScreen() {
   }, []);
 
   if (products && products.length === 0) {
-    return <Empty>Belum ada produk di perangkat ini. Sambungkan ke internet sekali supaya daftar produk terunduh.</Empty>;
+    return <Empty>Belum ada produk di perangkat ini. Bendahara menambahkannya di layar Data. Kalau sudah ada, sambungkan ke internet sekali supaya daftarnya terunduh.</Empty>;
   }
 
   return (

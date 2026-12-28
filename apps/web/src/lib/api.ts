@@ -1,8 +1,10 @@
+import { Catalog } from "./catalog";
 import { SyncEngine } from "./sync";
 import { db, type Session } from "./db";
 
 export const API_URL = (import.meta.env.VITE_API_URL as string | undefined) ?? "/api";
 export const engine = new SyncEngine(db, API_URL);
+export const catalog = new Catalog(db, engine, API_URL);
 
 export async function login(username: string, password: string): Promise<Session> {
   const res = await fetch(`${API_URL}/auth/login`, {
