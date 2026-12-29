@@ -3,7 +3,7 @@ import { Check, KeyRound, LayoutDashboard, ListChecks, LogOut, NotebookPen, Pack
 import { useLiveQuery } from "dexie-react-hooks";
 import { canManageMasterData, type Role } from "@lumbung/shared";
 import { db, type Session } from "./lib/db";
-import { engine, logout } from "./lib/api";
+import { backgroundSync, engine, logout } from "./lib/api";
 import { when } from "./lib/format";
 import { loadSetup, SETUP_STEPS } from "./lib/setup";
 import { useOnline } from "./lib/useOnline";
@@ -133,7 +133,7 @@ function Shell({ session }: { session: Session }) {
   const authExpired = useLiveQuery(() => db.getMeta<boolean>("authExpired"), []);
 
   useEffect(() => {
-    const tick = () => void engine.sync().catch(() => undefined);
+    const tick = () => void backgroundSync();
     tick();
     window.addEventListener("online", tick);
     const timer = window.setInterval(tick, 30_000);

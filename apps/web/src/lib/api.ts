@@ -1,7 +1,8 @@
 import { Accounts } from "./accounts";
 import { Catalog } from "./catalog";
 import { clearDrafts } from "./goods";
-import { SyncEngine } from "./sync";
+import { endSession, leaveOldDemo, prepareFor } from "./local-data";
+import { AuthExpiredError, SyncEngine } from "./sync";
 import { db, type Session } from "./db";
 
 export const API_URL = (import.meta.env.VITE_API_URL as string | undefined) ?? "/api";
@@ -28,16 +29,11 @@ export async function login(username: string, password: string): Promise<Session
   const body = (await res.json()) as { accessToken: string; user: Session["user"]; cooperative: Session["cooperative"] };
   const session: Session = { token: body.accessToken, user: body.user, cooperative: body.cooperative };
 
-  const previous = await db.getMeta<Session>("session");
-  if (previous && previous.cooperative.id !== session.cooperative.id) {
-    // Different cooperative on the same phone: never mix their local data.
-    const pending = await db.outbox.count();
-    if (pending > 0) throw new Error("Masih ada transaksi koperasi lain yang belum terkirim di HP ini.");
-    await Promise.all([db.transactions.clear(), db.products.clear(), db.members.clear(), db.setMeta("cursor", 0), db.meta.bulkDelete(["lastSyncAt", "dashboards"])]);
-  }
+  await prepareFor(db, session.cooperative.id, isDemo);
   typedPassword = session.user.mustChangePassword ? password : null;
   await db.setMeta("session", session);
   await db.setMeta("authExpired", false);
+  await db.meta.delete("demoRestarted");
   return session;
 }
 
@@ -55,7 +51,22 @@ export async function logout(): Promise<void> {
   // Pending items stay in the outbox; they belong to the cooperative and are sent after the next login.
   clearDrafts();
   typedPassword = null;
-  await db.meta.delete("session");
+  await endSession(db);
+}
+
+/**
+ * The regular sync in the background. A real cooperative whose session ran out stays in the app and keeps recording.
+ * A demo visitor has nothing to keep: the data started over, so they go back to the sign-in page with its role buttons.
+ */
+export async function backgroundSync(): Promise<void> {
+  const token = (await db.getMeta<Session>("session"))?.token;
+  try {
+    await engine.sync();
+  } catch (err) {
+    if (!token || !(err instanceof AuthExpiredError) || !(await isDemo())) return;
+    clearDrafts();
+    await leaveOldDemo(db, token);
+  }
 }
 
 export async function authedGet(path: string): Promise<Response> {

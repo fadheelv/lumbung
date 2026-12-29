@@ -1,5 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { useLiveQuery } from "dexie-react-hooks";
 import { DEMO_PASSWORD } from "@lumbung/shared";
+import { db } from "../lib/db";
 import { isDemo, login } from "../lib/api";
 import { Button, Field, Input, PasswordInput } from "../components/ui";
 import { AuthPage } from "../components/AuthPage";
@@ -11,6 +13,7 @@ export function LoginScreen({ onDone }: { onDone: () => void }) {
   const [busy, setBusy] = useState(false);
 
   const [demo, setDemo] = useState(false);
+  const restarted = useLiveQuery(() => db.getMeta<boolean>("demoRestarted"), []);
   useEffect(() => { void isDemo().then(setDemo); }, []);
 
   async function enter(username: string, password: string) {
@@ -27,7 +30,7 @@ export function LoginScreen({ onDone }: { onDone: () => void }) {
   }
 
   return (
-    <AuthPage title="Masuk" intro={demo ? "Ini versi demo. Datanya fiktif dan dibuat ulang tiap hari." : "Pakai akun dari bendahara koperasi."} footer={demo ? undefined : "Lupa kata sandi? Hubungi bendahara."}>
+    <AuthPage title="Masuk" intro={demo ? restarted ? "Data demo sudah dibuat ulang sejak kunjungan terakhir. Pilih peran untuk mulai lagi." : "Ini versi demo. Datanya fiktif dan dibuat ulang tiap hari." : "Pakai akun dari bendahara koperasi."} footer={demo ? undefined : "Lupa kata sandi? Hubungi bendahara."}>
       <form onSubmit={(e: FormEvent) => { e.preventDefault(); void enter(username, password); }} className="space-y-4">
         <Field label="Nama pengguna">
           <Input autoComplete="username" autoCapitalize="none" value={username} onChange={(e) => setUsername(e.target.value)} required />
